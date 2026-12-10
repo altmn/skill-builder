@@ -40,7 +40,7 @@ Use `scripts/review.py --help` for contract and papercut checks and advisory lin
 
 ## Outcomes, failures, and recovery
 
-Keep incomplete and blocked outcomes visible. Verify the previous effect before retrying an interrupted or uncertain operation. See [the handoff](../assets/handoff.md).
+Use `skill_builder.py --help` or `skill_builder.py skill-builder-audit --help` for the exit-status legend. Inspect any emitted result and audit workspace even when the operation exits nonzero. Verify the previous effect before retrying an interrupted or uncertain operation. See [the handoff](../assets/handoff.md).
 
 ## Verification scope
 

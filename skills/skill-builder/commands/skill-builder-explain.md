@@ -8,6 +8,8 @@ Identify the user's decision, product, and relevant scope.
 
 Use the [offline CLI](../references/cli.md#knowledge-base-commands) to read the complete relevant handbook chapters and canonical rules. Use authoritative current host documentation when the answer depends on host behavior.
 
+For questions about this bundle's reuse or publication, consult the [release guidance](../references/governance.md#g-oss).
+
 ## explain-03-evidence
 
 Separate canonical requirements, project recommendations, historical observations, and current verified behavior. Record unresolved or conflicting sources.

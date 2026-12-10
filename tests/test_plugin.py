@@ -79,6 +79,32 @@ class PluginPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "runtime mode"):
             release.validate_plugin(files)
 
+    def test_markdown_examples_cannot_supply_a_required_route(self):
+        entrypoint = "skills/skill-builder/SKILL.md"
+        route = b"[skill-builder-audit](commands/skill-builder-audit.md)"
+        self.assertIn(route, self.payload[entrypoint])
+        without_audit = self.payload[entrypoint].replace(route, b"Audit")
+        for example in (b"~~~markdown\n" + route + b"\n~~~", b"`" + route + b"`",
+                        b"<!-- " + route + b" -->", b"    " + route):
+            with self.subTest(example=example), self.assertRaisesRegex(ValueError, "runtime mode"):
+                release.validate_plugin({**self.payload, entrypoint: without_audit + b"\n" + example + b"\n"})
+
+    def test_runtime_links_resolve_reference_definitions_and_ignore_examples(self):
+        entrypoint = "skills/skill-builder/SKILL.md"
+        route = b"[skill-builder-audit](commands/skill-builder-audit.md)"
+        document = self.payload[entrypoint].replace(route, b"[skill-builder-audit][AUDIT route]")
+        document += (b"\n[audit route]: <commands/skill-builder-audit.md> \"Audit\"\n"
+                     b"[unused]: missing-unused.md\n\n"
+                     b"[CLI](<references/cli.md#knowledge-base-commands>)\n\n"
+                     b"```markdown\n[example](missing-example.md)\n```\n"
+                     b"\n`[example](missing-inline.md)`\n")
+        self.assertEqual(release.validate_plugin({**self.payload, entrypoint: document})["outcome"], "passed")
+
+        for addition in (b"\n[Actual link][unused]\n", b"\n[Missing heading](#example-heading)\n"
+                         b"\n```markdown\n## Example heading\n```\n"):
+            with self.subTest(addition=addition), self.assertRaisesRegex(ValueError, "runtime link"):
+                release.validate_plugin({**self.payload, entrypoint: document + addition})
+
     def test_runtime_package_requires_workflow_templates(self):
         for name in ("ABLATION", "PLAN", "REVIEW"):
             files = self.payload.copy()

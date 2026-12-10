@@ -18,6 +18,7 @@ SKILL = ROOT / "skills" / "skill-builder"
 EXPECTED_KB_HASH = "9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc687ddaabb204"
 EXPECTED_FILES = 182
 EXPECTED_BYTES = 76965199
+SOURCE_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^\s)]+)(?:\s+[^)]*)?\)")
 
 
 def load_module(path: Path, name: str):
@@ -120,9 +121,10 @@ def check(require_validators: bool = False) -> dict:
     record("single_discoverable_runtime_entry", [p.relative_to(SKILL).as_posix() for p in SKILL.rglob("SKILL.md")] == ["SKILL.md"])
 
     missing_links = []
-    for path in (path for path in selected_paths if path.suffix == ".md"):
+    # The package contract above already checks runtime destinations and routes.
+    for path in (path for path in selected_paths if path.suffix == ".md" and not path.is_relative_to(SKILL)):
         body = path.read_text(encoding="utf-8")
-        for link in release.MARKDOWN_LINK.findall(body):
+        for link in SOURCE_LINK.findall(body):
             if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", link) or link.startswith("#"):
                 continue
             local = link.split("#", 1)[0].split("?", 1)[0]

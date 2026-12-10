@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
+import io
 import json
 import os
 from pathlib import Path
@@ -17,6 +19,7 @@ import stat
 import sys
 import struct
 import tempfile
+import types
 import unicodedata
 from urllib.parse import unquote, urlsplit
 import zipfile
@@ -38,7 +41,10 @@ OMIT_PARTS = {"__pycache__", ".pytest_cache", ".venv", ".git", "dist"}
 MAX_INPUT_BYTES = 128 * 1024 * 1024
 EXPECTED_KB_HASH = "9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc687ddaabb204"
 EXPECTED_COPYRIGHT = "Copyright (c) 2026 Alex Allen"
-MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^\s)]+)(?:\s+[^)]*)?\)")
+LINK_LABEL = r"(?:\\[^\n]|[^\[\]\\\n])*"
+REFERENCE_DEFINITION = re.compile(rf"^(?P<marker> {{0,3}}\[(?P<label>{LINK_LABEL})\]:)[ \t]*$")
+LINK = re.compile(rf"\\[^\n]|(?P<image>!)?\[(?P<label>{LINK_LABEL})\]"
+                  rf"(?:\[(?P<reference>{LINK_LABEL})\]|(?P<inline>\())?")
 
 
 def digest(data: bytes) -> str:
@@ -250,12 +256,15 @@ def plugin_files(runtime: dict[str, bytes]) -> dict[str, bytes]:
     return files
 
 
-def heading_anchors(text: str) -> set[str]:
+def heading_anchors(text: str, visible: str | None = None) -> set[str]:
     anchors = set()
     counts: dict[str, int] = {}
-    for line in text.splitlines():
-        if re.match(r"^#{1,6}\s+", line):
-            name = re.sub(r"^#{1,6}\s+", "", line).strip().rstrip("#").strip()
+    shown = (text if visible is None else visible).split("\n")
+    for line, displayed in zip(text.split("\n"), shown, strict=True):
+        heading = re.match(r"^ {0,3}#{1,6}[ \t]", displayed)
+        if heading:
+            # Inline code still contributes its displayed text to a heading slug.
+            name = line[heading.end():].strip().rstrip("#").strip()
             name = re.sub(r"[^\w\- ]", "", name.lower()).replace(" ", "-")
             count = counts.get(name, 0)
             counts[name] = count + 1
@@ -263,24 +272,80 @@ def heading_anchors(text: str) -> set[str]:
     return anchors
 
 
+def runtime_markdown(text: str, markdown: types.ModuleType) -> tuple[set[str], list[str]]:
+    """Read inline links, simple reference links, and ATX headings for the package."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if text.startswith("---\n"):
+        _, boundary, body = text[4:].partition("\n---\n")
+        if boundary:
+            text = body
+    errors = []
+    visible = markdown.mask_code_and_comments(text, errors)
+    if errors:
+        first = errors[0]
+        raise ValueError(f"line {first['line']}: {first['message']}")
+
+    def label_key(label: str) -> str:
+        return " ".join(label.split()).casefold()
+
+    # The preserved recognizer leaves the marker of each visible definition
+    # in place but masks its destination and title to protect inline scanning.
+    definitions = {}
+    link_lines = []
+    for raw, line in zip(text.split("\n"), visible.split("\n"), strict=True):
+        marker = REFERENCE_DEFINITION.fullmatch(line)
+        if marker and (source := raw[marker.end("marker"):].strip()):
+            destination, _ = markdown.inline_destination(source + ")", 0)
+            definitions.setdefault(label_key(marker["label"]), destination)
+            link_lines.append("")
+        else:
+            link_lines.append(line)
+
+    prose = "\n".join(link_lines)
+    links = []
+    cursor = 0
+    while match := LINK.search(prose, cursor):
+        cursor = match.end()
+        if match["inline"]:
+            destination, cursor = markdown.inline_destination(prose, cursor)
+        elif match["label"] is not None:
+            destination = definitions.get(label_key(match["reference"] or match["label"]))
+        else:
+            continue
+        if destination is not None and not match["image"]:
+            links.append(html.unescape(markdown.MARKDOWN_ESCAPE.sub(r"\1", destination)))
+    return heading_anchors(text, visible), links
+
+
 def validate_runtime_navigation(files: dict[str, bytes], prefix: str) -> None:
-    """Validate reachable resources against the payload, including standalone use."""
-    documents = {
-        name: data.decode("utf-8") for name, data in files.items()
-        if name.startswith(prefix) and name.endswith(".md")
-    }
-    anchors = {name: heading_anchors(text) for name, text in documents.items()}
+    """Check packaged destinations without requiring a Markdown dependency."""
+    knowledge_archive = files.get(prefix + "references/knowledge-base.zip", b"")
+    if digest(knowledge_archive) != EXPECTED_KB_HASH:
+        raise ValueError("Plugin knowledge archive identity is inconsistent")
+    # Load only the pinned recognizer. Its Markdown routines work without PyYAML.
+    name = "agent-skill-project-knowledge-base_final/tools/validate_skill.py"
+    markdown = types.ModuleType("preserved_markdown")
+    with zipfile.ZipFile(io.BytesIO(knowledge_archive)) as archive:
+        exec(compile(archive.read(name), name, "exec"), markdown.__dict__)
+    documents = {}
+    for name, data in files.items():
+        if name.startswith(prefix) and name.endswith(".md"):
+            try:
+                documents[name] = runtime_markdown(data.decode("utf-8"), markdown)
+            except ValueError as exc:
+                raise ValueError(f"Invalid runtime link syntax in {name}: {exc}") from exc
+
     entrypoint = prefix + "SKILL.md"
     mode_links = set()
-    for source, text in documents.items():
-        for link in MARKDOWN_LINK.findall(text):
+    for source, (_, links) in documents.items():
+        for link in links:
             url = urlsplit(link)
             if url.scheme or url.netloc:
                 continue
             target = posixpath.normpath(posixpath.join(posixpath.dirname(source), unquote(url.path))) if url.path else source
             if not target.startswith(prefix) or target not in files:
                 raise ValueError(f"Unpackaged runtime link in {source}: {link}")
-            if url.fragment and target in anchors and unquote(url.fragment) not in anchors[target]:
+            if url.fragment and target in documents and unquote(url.fragment) not in documents[target][0]:
                 raise ValueError(f"Missing runtime link anchor in {source}: {link}")
             if source == entrypoint:
                 mode_links.add(target)
@@ -305,6 +370,8 @@ def validate_plugin(files: dict[str, bytes]) -> dict:
         raise ValueError("Colliding plugin member paths")
     if not expected <= files.keys() or runtime_prefix + "SKILL.md" not in files:
         raise ValueError("Missing required plugin payload")
+    if len(files) + 1 > 5000 or sum(map(len, files.values())) > 512 * 1024 * 1024:
+        raise ValueError("Plugin exceeds archive limits")
     templates = {runtime_prefix + "assets/evaluation/" + name for name in (
         "ABLATION.md.template", "PLAN.md.template", "REVIEW.md.template",
         "contract.json.template", "environment.json.template", "execution.json.template",
@@ -377,11 +444,6 @@ def validate_plugin(files: dict[str, bytes]) -> dict:
     if (not isinstance(review, dict) or not isinstance(publication, dict)
             or review.get("commerce") is not False or publication.get("countries") != []):
         raise ValueError("Plugin commerce/country choices are inconsistent")
-    kb = files.get(runtime_prefix + "references/knowledge-base.zip", b"")
-    if digest(kb) != EXPECTED_KB_HASH:
-        raise ValueError("Plugin knowledge archive identity is inconsistent")
-    if len(files) + 1 > 5000 or sum(map(len, files.values())) > 512 * 1024 * 1024:
-        raise ValueError("Plugin exceeds archive limits")
     return {"outcome": "passed", "scope": "Local plugin metadata, inventory and runtime navigation; URL reachability, PNG decoding, native activation and portal scans are separate."}
 
 

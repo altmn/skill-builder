@@ -50,6 +50,8 @@ Scope install, update, cleanup and rollback to the actual host and owned paths. 
 
 Verify package identity, retained notices, release eligibility, and maintenance ownership independently. See `handbook/10-github-and-maintenance.md`.
 
+Resolve this bundle's licensing status using the current grant before applying the archived guidance. [Scoped license](../LICENSE.md) · [License decision](license-decision.json)
+
 ## g-evidence
 
 Bind each claim to the actual artifact, observed evidence and test scope. Distinguish source provenance, model-visible text, coverage, and native behavior. Preserve failures and unresolved gates. See [the coverage contract](requirement-coverage.md).

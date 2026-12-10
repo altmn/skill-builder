@@ -39,6 +39,9 @@ MAX_RECORD_BYTES = 4 * 1024 * 1024
 MAX_SKILL_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
 MAX_AUDIT_DEPTH = 128
+EXIT_COMPLETED = 0
+EXIT_FAILED = 1
+EXIT_BLOCKED = 2
 PROFILES = ("instruction", "resource_assisted", "suite_runtime")
 MODIFIERS = ("network", "publication", "persistent_state", "authenticated_browser", "installer")
 NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z", re.ASCII)
@@ -483,7 +486,7 @@ def create_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
     emit({"outcome": "scaffold_created", "output": str(destination), "skill": "skills/" + args.name + "/SKILL.md",
           "rule_decisions": 99, "semantic_implementation": "not_run", "host_trials": "not_run", "release_ready": False,
           "evaluation_plan": "EVALUATION-PLAN.md", "evaluation_review": "evaluation-review.json"})
-    return 0
+    return EXIT_COMPLETED
 
 
 def inspect_tree(root: Path, max_files: int, max_file_bytes: int, max_total_bytes: int,
@@ -642,8 +645,10 @@ def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
                      "No candidate script, test, hook, installer, or repository configuration was executed. No Git commit identity or tracked-file completeness is claimed. Host discovery, functional behavior, permissions, and maintenance support remain untested.\n").encode())
     emit(result)
     if checks["outcome"] == "blocked":
-        return 2
-    return 1 if changed or checks["outcome"] == "failed" or inventory["coverage"] == "incomplete" else 0
+        return EXIT_BLOCKED
+    if changed or checks["outcome"] == "failed" or inventory["coverage"] == "incomplete":
+        return EXIT_FAILED
+    return EXIT_COMPLETED
 
 
 def read_page(kb: KnowledgeBase, path: str, offset: int, limit: int,
@@ -762,7 +767,13 @@ def positive(value: str) -> int:
 
 
 def parser() -> argparse.ArgumentParser:
-    root = JsonParser(description=__doc__)
+    exit_help = ("Process exit status\n"
+                 f"  {EXIT_COMPLETED}  The operation completed within its stated scope.\n"
+                 f"  {EXIT_FAILED}  A check failed or audit coverage was incomplete.\n"
+                 f"  {EXIT_BLOCKED}  A prerequisite, input, or invocation blocked completion.\n"
+                 "     Inspect any audit workspace written before returning.")
+    root = JsonParser(description=__doc__, epilog=exit_help,
+                      formatter_class=argparse.RawDescriptionHelpFormatter)
     root.add_argument("--version", action="version", version="skill-builder " + VERSION)
     commands = root.add_subparsers(dest="command", required=True, parser_class=JsonParser)
     def scope(p: argparse.ArgumentParser) -> None:
@@ -776,7 +787,9 @@ def parser() -> argparse.ArgumentParser:
                         help=f"Nonblank description, at most {MAX_DESCRIPTION_LENGTH:,} Unicode scalar values, without NUL.")
     create.add_argument("--output", required=True, help="New project directory outside installed skill/configuration roots; parent must exist.")
     scope(create)
-    audit = commands.add_parser("skill-builder-audit", help="Prepare a read-only target inventory, static checks, and an incomplete audit workspace.")
+    audit = commands.add_parser("skill-builder-audit",
+                                help="Prepare a read-only target inventory, static checks, and an incomplete audit workspace.",
+                                epilog=exit_help, formatter_class=argparse.RawDescriptionHelpFormatter)
     audit.add_argument("--target", required=True, help="Existing nonsymlink directory; candidate code is never executed.")
     audit.add_argument("--output", required=True, help="New directory outside the target and installed skill roots.")
     audit.add_argument("--max-files", type=positive, default=10000, help="Maximum recorded files and special entries (default: %(default)s).")
@@ -822,14 +835,14 @@ def main(argv: list[str] | None = None) -> int:
             return audit_project(args, kb)
         if args.command == "profile":
             emit(select_profile(kb, args.profile, args.modifier, load_overrides(args.overrides)))
-            return 0
+            return EXIT_COMPLETED
         if args.command == "check":
             result = {"preservation": kb.verify()}
             if args.record:
                 result["records"] = check_records(kb, args.record)
             outcome = result.get("records", {}).get("outcome", "passed")
             emit({"outcome": outcome, **result})
-            return 2 if outcome == "blocked" else 1 if outcome == "failed" else 0
+            return {"blocked": EXIT_BLOCKED, "failed": EXIT_FAILED}.get(outcome, EXIT_COMPLETED)
         if args.kb_command == "verify":
             emit(kb.verify())
         elif args.kb_command == "list":
@@ -841,7 +854,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.offset is not None or args.limit is not None:
                 emit(read_page(kb, args.path, args.offset if args.offset is not None else 0,
                                args.limit if args.limit is not None else 4096, args.sha256))
-                return 0
+                return EXIT_COMPLETED
             raw = kb.read(args.path)
             if args.sha256 is not None and sha256(raw) != args.sha256:
                 raise BuilderError("Read source identity differs from --sha256.")
@@ -865,12 +878,12 @@ def main(argv: list[str] | None = None) -> int:
             emit({"outcome": "extracted", "output": str(destination), "content_files": len(kb.files),
                   "content_rewritten": False, "code_executed": False,
                   "metadata": "macOS filesystem sidecars remain preserved in the original ZIP; only substantive source files were extracted."})
-        return 0
+        return EXIT_COMPLETED
     except (BuilderError, OSError, zipfile.BadZipFile, KeyError, TypeError, ValueError) as exc:
         # Only our own contract messages are emitted; never dump source/parser bodies.
         message = str(exc) if isinstance(exc, BuilderError) else "Operation could not complete; inspect paths, permissions, archive integrity, and supported inputs."
         emit({"outcome": "blocked", "error": message, "exception_type": type(exc).__name__, "assurance": "No completed semantic or host assurance is implied."})
-        return 2
+        return EXIT_BLOCKED
 
 
 if __name__ == "__main__":
