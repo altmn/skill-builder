@@ -11,13 +11,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import stat
 import sys
 import struct
 import tempfile
 import unicodedata
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 import zipfile
 
 # Keep the requested path intact until the component-by-component checks below.
@@ -37,6 +38,7 @@ OMIT_PARTS = {"__pycache__", ".pytest_cache", ".venv", ".git", "dist"}
 MAX_INPUT_BYTES = 128 * 1024 * 1024
 EXPECTED_KB_HASH = "9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc687ddaabb204"
 EXPECTED_COPYRIGHT = "Copyright (c) 2026 Alex Allen"
+MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^\s)]+)(?:\s+[^)]*)?\)")
 
 
 def digest(data: bytes) -> str:
@@ -248,6 +250,45 @@ def plugin_files(runtime: dict[str, bytes]) -> dict[str, bytes]:
     return files
 
 
+def heading_anchors(text: str) -> set[str]:
+    anchors = set()
+    counts: dict[str, int] = {}
+    for line in text.splitlines():
+        if re.match(r"^#{1,6}\s+", line):
+            name = re.sub(r"^#{1,6}\s+", "", line).strip().rstrip("#").strip()
+            name = re.sub(r"[^\w\- ]", "", name.lower()).replace(" ", "-")
+            count = counts.get(name, 0)
+            counts[name] = count + 1
+            anchors.add(name if count == 0 else f"{name}-{count}")
+    return anchors
+
+
+def validate_runtime_navigation(files: dict[str, bytes], prefix: str) -> None:
+    """Validate reachable resources against the payload, including standalone use."""
+    documents = {
+        name: data.decode("utf-8") for name, data in files.items()
+        if name.startswith(prefix) and name.endswith(".md")
+    }
+    anchors = {name: heading_anchors(text) for name, text in documents.items()}
+    entrypoint = prefix + "SKILL.md"
+    mode_links = set()
+    for source, text in documents.items():
+        for link in MARKDOWN_LINK.findall(text):
+            url = urlsplit(link)
+            if url.scheme or url.netloc:
+                continue
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(source), unquote(url.path))) if url.path else source
+            if not target.startswith(prefix) or target not in files:
+                raise ValueError(f"Unpackaged runtime link in {source}: {link}")
+            if url.fragment and target in anchors and unquote(url.fragment) not in anchors[target]:
+                raise ValueError(f"Missing runtime link anchor in {source}: {link}")
+            if source == entrypoint:
+                mode_links.add(target)
+    routes = {prefix + f"commands/skill-builder-{mode}.md" for mode in ("create", "audit", "explain")}
+    if routes - mode_links:
+        raise ValueError(f"Missing runtime mode links in {entrypoint}: {', '.join(sorted(routes - mode_links))}")
+
+
 def validate_plugin(files: dict[str, bytes]) -> dict:
     """Bounded local package checks, not a portal scan or directory approval."""
     expected = {"plugin.json", "LICENSE.md", "NOTICE.md"} | PLUGIN_ASSETS
@@ -264,6 +305,15 @@ def validate_plugin(files: dict[str, bytes]) -> dict:
         raise ValueError("Colliding plugin member paths")
     if not expected <= files.keys() or runtime_prefix + "SKILL.md" not in files:
         raise ValueError("Missing required plugin payload")
+    templates = {runtime_prefix + "assets/evaluation/" + name for name in (
+        "ABLATION.md.template", "PLAN.md.template", "REVIEW.md.template",
+        "contract.json.template", "environment.json.template", "execution.json.template",
+        "papercut.json.template", "routing.json.template",
+    )}
+    missing_templates = templates - files.keys()
+    if missing_templates:
+        raise ValueError(f"Missing required evaluation templates: {', '.join(sorted(missing_templates))}")
+    validate_runtime_navigation(files, runtime_prefix)
     manifest = json.loads(files["plugin.json"])
     if not isinstance(manifest, dict):
         raise ValueError("Plugin manifest must be an object")
@@ -332,7 +382,7 @@ def validate_plugin(files: dict[str, bytes]) -> dict:
         raise ValueError("Plugin knowledge archive identity is inconsistent")
     if len(files) + 1 > 5000 or sum(map(len, files.values())) > 512 * 1024 * 1024:
         raise ValueError("Plugin exceeds archive limits")
-    return {"outcome": "passed", "scope": "Local project-specific plugin checks; URL reachability, PNG decoding, native activation and portal scans are separate."}
+    return {"outcome": "passed", "scope": "Local plugin metadata, inventory and runtime navigation; URL reachability, PNG decoding, native activation and portal scans are separate."}
 
 
 def prepare(output: Path) -> dict:

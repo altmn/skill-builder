@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0.0",
+  "summary": "Reduce retained agent instructions using a registered ablation and enforce runtime navigation, template completeness, and consistent audit output through existing package checks.",
+  "reviewed_paths": [
+    "AGENTS.md",
+    "docs/architecture.md",
+    "docs/change-impact/2026-12-10-instruction-audit.json",
+    "docs/instruction-audit.md",
+    "docs/releasing.md",
+    "docs/workflow-impact.md",
+    "skills/skill-builder/SKILL.md",
+    "skills/skill-builder/commands/skill-builder-audit.md",
+    "skills/skill-builder/commands/skill-builder-create.md",
+    "skills/skill-builder/commands/skill-builder-explain.md",
+    "skills/skill-builder/references/cli.md",
+    "skills/skill-builder/references/evaluation-method.md",
+    "skills/skill-builder/references/governance.md",
+    "skills/skill-builder/references/hosts/claude-code.md",
+    "skills/skill-builder/references/hosts/codex.md",
+    "skills/skill-builder/references/hosts/custom-host.md",
+    "skills/skill-builder/references/hosts/grok.md",
+    "skills/skill-builder/references/requirement-coverage.md",
+    "skills/skill-builder/references/uber-workflows.md",
+    "skills/skill-builder/scripts/skill_builder.py",
+    "tests/test_plugin.py",
+    "tools/build_release.py",
+    "tools/check_project.py"
+  ],
+  "workflows": {
+    "create": {
+      "decision": "updated",
+      "reason": "The shipped Create route and shared references have less instruction text. They direct the agent to the same preserved creation material. Scaffold arguments remain executable and packaging keeps all workflow templates accessible for skills generated from the installed runtime.",
+      "owners": [
+        "skills/skill-builder/commands/skill-builder-create.md",
+        "skills/skill-builder/scripts/skill_builder.py",
+        "tools/build_release.py"
+      ],
+      "verification": {
+        "status": "passed",
+        "reason": "A disposable subject was created through the plugin payload. Runtime navigation and missing-template checks, subject workflow tests, and exact standalone Codex discovery were exercised. The required-validator gate and all 149 tests passed under Python 3.12 with the exact pinned dependencies.",
+        "commands": [
+          "python3.10 -I -B -S tools/check_project.py",
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_plugin.py -v",
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_release.py -v",
+          "python3.12 -I -B tools/check_project.py --require-validators (isolated pinned environment)",
+          "python3.12 -I -B -m unittest discover -s tests -v (isolated pinned environment)"
+        ],
+        "evidence": [
+          "docs/instruction-audit.md",
+          "tests/test_plugin.py"
+        ]
+      }
+    },
+    "audit": {
+      "decision": "updated",
+      "reason": "The shipped Audit route and shared references are shorter. The read-only semantic workflow still directs the agent to the preserved audit material. Packaged regression checks distinguish unavailable validators from passes and verify matching persisted and terminal states.",
+      "owners": [
+        "skills/skill-builder/commands/skill-builder-audit.md",
+        "skills/skill-builder/scripts/skill_builder.py",
+        "tools/build_release.py"
+      ],
+      "verification": {
+        "status": "passed",
+        "reason": "Plugin-only audits exercised subject preservation, no execution, no-site blocked status, and structural success. The amended panel graded actual notes and incident outputs. The required-validator gate and all 149 tests passed under Python 3.12 with the exact pinned dependencies. Native host evidence remains scoped to observed Codex discovery.",
+        "commands": [
+          "python3.10 -I -B -S tools/check_project.py",
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_plugin.py -v",
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_release.py -v",
+          "python3.12 -I -B tools/check_project.py --require-validators (isolated pinned environment)",
+          "python3.12 -I -B -m unittest discover -s tests -v (isolated pinned environment)"
+        ],
+        "evidence": [
+          "docs/instruction-audit.md",
+          "tests/test_plugin.py"
+        ]
+      }
+    }
+  }
+}

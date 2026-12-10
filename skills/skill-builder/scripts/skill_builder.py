@@ -36,6 +36,9 @@ EXPECTED_ARCHIVE_SHA256 = "9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc6
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
 MAX_RECORD_BYTES = 4 * 1024 * 1024
+MAX_SKILL_NAME_LENGTH = 64
+MAX_DESCRIPTION_LENGTH = 1024
+MAX_AUDIT_DEPTH = 128
 PROFILES = ("instruction", "resource_assisted", "suite_runtime")
 MODIFIERS = ("network", "publication", "persistent_state", "authenticated_browser", "installer")
 NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z", re.ASCII)
@@ -448,10 +451,10 @@ def write_evaluation_support(output: NewTree, mode: str, subject: str) -> None:
 
 
 def create_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
-    if not 1 <= len(args.name) <= 64 or not NAME_RE.fullmatch(args.name):
-        raise BuilderError("Name must be 1–64 lowercase ASCII letters/digits with single interior hyphens.")
-    if not args.description.strip() or len(args.description) > 1024 or "\0" in args.description:
-        raise BuilderError("Description must be nonblank, NUL-free, and at most 1,024 characters.")
+    if not 1 <= len(args.name) <= MAX_SKILL_NAME_LENGTH or not NAME_RE.fullmatch(args.name):
+        raise BuilderError(f"Name must be 1–{MAX_SKILL_NAME_LENGTH} lowercase ASCII letters/digits with single interior hyphens.")
+    if not args.description.strip() or len(args.description) > MAX_DESCRIPTION_LENGTH or "\0" in args.description:
+        raise BuilderError(f"Description must be nonblank, NUL-free, and at most {MAX_DESCRIPTION_LENGTH:,} characters.")
     description_scalar = yaml_quoted_scalar(args.description)
     destination = checked_destination(args.output)
     selection = select_profile(kb, args.profile, args.modifier, load_overrides(args.overrides))
@@ -492,8 +495,8 @@ def inspect_tree(root: Path, max_files: int, max_file_bytes: int, max_total_byte
     entries_seen = 0
     def walk(directory: Path, depth: int = 0) -> None:
         nonlocal total, stopped, entries_seen
-        if depth > 128:
-            omissions.append({"path": directory.relative_to(root).as_posix(), "reason": "maximum_directory_depth_128"})
+        if depth > MAX_AUDIT_DEPTH:
+            omissions.append({"path": directory.relative_to(root).as_posix(), "reason": f"maximum_directory_depth_{MAX_AUDIT_DEPTH}"})
             return
         if entries_seen >= max_entries:
             omissions.append({"path": directory.relative_to(root).as_posix(), "reason": "max_entries_reached; directory entries were not enumerated"})
@@ -566,7 +569,7 @@ def inspect_tree(root: Path, max_files: int, max_file_bytes: int, max_total_byte
             "files": files, "files_recorded": len(files), "entries_seen": entries_seen, "bytes_hashed": total, "omissions": omissions,
             "coverage": "incomplete" if material_omissions else "complete_within_declared_exclusions",
             "tracked_git_coverage": "unknown; Git was not invoked and .git content was excluded",
-            "limits": {"max_files": max_files, "max_entries": max_entries, "max_directory_depth": 128,
+            "limits": {"max_files": max_files, "max_entries": max_entries, "max_directory_depth": MAX_AUDIT_DEPTH,
                        "max_file_bytes": max_file_bytes, "max_total_bytes": max_total_bytes},
             "candidate_code_executed": False, "semantic_review_performed": False,
             "filesystem_race_boundary": "Point-in-time checks, not an operating-system sandbox against adversarial concurrent replacement."}
@@ -767,17 +770,20 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--modifier", choices=MODIFIERS, action="append", default=[])
         p.add_argument("--overrides", help="Explicit local JSON of rule decisions/reasons; no existing files are changed.")
     create = commands.add_parser("skill-builder-create", help="Create an incomplete project scaffold and all 99 rule decisions.")
-    create.add_argument("--name", required=True)
-    create.add_argument("--description", required=True)
+    create.add_argument("--name", required=True,
+                        help=f"1–{MAX_SKILL_NAME_LENGTH} lowercase ASCII letters/digits with single interior hyphens.")
+    create.add_argument("--description", required=True,
+                        help=f"Nonblank description, at most {MAX_DESCRIPTION_LENGTH:,} Unicode scalar values, without NUL.")
     create.add_argument("--output", required=True, help="New project directory outside installed skill/configuration roots; parent must exist.")
     scope(create)
     audit = commands.add_parser("skill-builder-audit", help="Prepare a read-only target inventory, static checks, and an incomplete audit workspace.")
     audit.add_argument("--target", required=True, help="Existing nonsymlink directory; candidate code is never executed.")
     audit.add_argument("--output", required=True, help="New directory outside the target and installed skill roots.")
-    audit.add_argument("--max-files", type=positive, default=10000)
-    audit.add_argument("--max-entries", type=positive, default=50000, help="Total files and directories inspected; directory depth is capped at 128.")
-    audit.add_argument("--max-file-bytes", type=positive, default=16 * 1024 * 1024)
-    audit.add_argument("--max-total-bytes", type=positive, default=128 * 1024 * 1024)
+    audit.add_argument("--max-files", type=positive, default=10000, help="Maximum recorded files and special entries (default: %(default)s).")
+    audit.add_argument("--max-entries", type=positive, default=50000,
+                       help=f"Maximum directory entries inspected (default: %(default)s). Depth is capped at {MAX_AUDIT_DEPTH}.")
+    audit.add_argument("--max-file-bytes", type=positive, default=16 * 1024 * 1024, help="Maximum bytes hashed per file (default: %(default)s).")
+    audit.add_argument("--max-total-bytes", type=positive, default=128 * 1024 * 1024, help="Maximum bytes hashed in the inventory (default: %(default)s).")
     scope(audit)
     profiles = commands.add_parser("profile", help="Return all canonical rules plus scope decisions; no compliance verdict.")
     scope(profiles)
