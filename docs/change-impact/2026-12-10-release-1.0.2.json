@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0.0",
+  "summary": "Synchronize version 1.0.2, release notes and installation references for the reviewed instruction audit and its follow-up fixes.",
+  "base_revision": "eb7be27",
+  "applicable_rules": ["LIFE-009", "OSS-001", "OSS-002", "OSS-006"],
+  "reviewed_paths": [
+    "CHANGELOG.md",
+    "README.md",
+    "VERSION",
+    "docs/change-impact/2026-12-10-release-1.0.2.json",
+    "docs/chatgpt-submission.md",
+    "docs/getting-started.md",
+    "docs/releases/1.0.2.md",
+    "docs/releasing.md",
+    "docs/technical-guide.md",
+    "plugin.json",
+    "skills/skill-builder/VERSION",
+    "skills/skill-builder/references/release-status.md",
+    "skills/skill-builder/scripts/skill_builder.py"
+  ],
+  "workflows": {
+    "create": {
+      "decision": "no_change_needed",
+      "reason": "The preparation commit changes the builder version recorded in new scaffolds and documents how to obtain the released runtime. The instruction audit and its follow-up record assess the actual creation procedure and package-check changes separately.",
+      "owners": ["skills/skill-builder/commands/skill-builder-create.md", "skills/skill-builder/scripts/skill_builder.py", "plugin.json"],
+      "verification": {
+        "status": "passed",
+        "reason": "The pinned Python 3.12 project check confirmed version agreement and the frozen archive. The full 151-test suite and the Python 3.10 plugin and release suites passed after the version bump. The plugin test creates a disposable subject from the unpacked package.",
+        "commands": [
+          "python3.12 -I -B tools/check_project.py --require-validators (pinned validation environment)",
+          "python3.12 -I -B -m unittest discover -s tests -q (pinned validation environment)",
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_plugin.py -q",
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_release.py -q"
+        ],
+        "evidence": ["tests/test_plugin.py", "tests/test_release.py", "docs/change-impact/2026-12-10-instruction-audit-follow-up.json"],
+        "limits": "Verification covers local creation mechanics. Release and native discovery are recorded separately."
+      }
+    },
+    "audit": {
+      "decision": "no_change_needed",
+      "reason": "The preparation commit updates the builder version reported in audit evidence and the location of the published runtime. The preceding impact records assess the audit procedure, package navigation and result semantics independently.",
+      "owners": ["skills/skill-builder/commands/skill-builder-audit.md", "skills/skill-builder/scripts/skill_builder.py", "plugin.json"],
+      "verification": {
+        "status": "passed",
+        "reason": "The pinned suite exercised packaged read-only audits with and without the format validator. The Python 3.10 plugin suite also exercised the blocked path without site dependencies. The release suite checked artifact identity and package consistency.",
+        "commands": [
+          "python3.12 -I -B -m unittest discover -s tests -q (pinned validation environment)",
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_plugin.py -q",
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_release.py -q"
+        ],
+        "evidence": ["tests/test_plugin.py", "tests/test_release.py", "docs/change-impact/2026-12-10-instruction-audit-follow-up.json"],
+        "limits": "Verification covers local audit mechanics. Native agent behavior requires separate evidence."
+      }
+    }
+  }
+}

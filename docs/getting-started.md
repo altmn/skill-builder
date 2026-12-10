@@ -4,13 +4,13 @@ For AI-assisted setup, use the [README prompts](../README.md#get-started). These
 
 ## Choose a package
 
-The [1.0.0 release](https://github.com/altmn/skill-builder/releases/tag/v1.0.0) publishes three separate packages and detached `SHA256SUMS`:
+The [latest release](https://github.com/altmn/skill-builder/releases/latest) publishes three packages and a detached `SHA256SUMS`. Use the version in the release title to identify the right filename.
 
 | File | Purpose |
 | --- | --- |
-| `skill-builder-1.0.0.zip` | Installable `skill-builder/` folder, with `SKILL.md` and the complete knowledge base |
-| `skill-builder-1.0.0-plugin.zip` | OpenAI plugin metadata, icons, notices, and runtime for a compatible desktop plugin import |
-| `skill-builder-1.0.0-source.zip` | Development checkout with tests, maintenance tools, docs, and evidence |
+| `skill-builder-<version>.zip` | Installable `skill-builder/` folder, with `SKILL.md` and the complete knowledge base |
+| `skill-builder-<version>-plugin.zip` | OpenAI plugin metadata, icons, notices, and runtime for a compatible desktop plugin import |
+| `skill-builder-<version>-source.zip` | Development checkout with tests, maintenance tools, docs, and evidence |
 
 Check the downloaded filename/version and checksum. Do not upload the source ZIP as a plugin or copy the entire source tree into skill discovery. Source changes after the release do not alter the published assets or their recorded identities.
 
