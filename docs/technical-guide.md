@@ -4,7 +4,7 @@
 
 **Create, audit, and explain portable agent skills using a complete, preserved knowledge base.** Codex is the primary target; separate adapters describe Claude Code, Grok Build, and custom agent hosts.
 
-Version: **1.0.0**. Maintained by [Alex Allen (@altmn)](https://github.com/altmn). Original project and KB material use [MIT](../LICENSE.md), with retained third-party terms. This independent project is not an official OpenAI product and does not claim a public OpenAI directory listing.
+This guide retains evidence from the first public release. Alex Allen maintains the project under MIT for original project and knowledge-base material, with retained third-party terms. [Maintainer](https://github.com/altmn) · [License](../LICENSE.md) · [Latest release](https://github.com/altmn/skill-builder/releases/latest)
 
 The first public Git snapshot starts with one initial commit. Prepublication Git history is retained privately; the changelog, reviews, provenance and failed/incomplete validation records remain public evidence. See [publication and release instructions](../docs/releasing.md).
 
@@ -127,11 +127,11 @@ The original tools and their dependency requirements are retained exactly. Full 
 
 ## Download layout and installation scope
 
-The build produces three archives:
+The build produces three archives named for the value in `VERSION`.
 
-- `skill-builder-1.0.0.zip`: the installable `skill-builder/` directory, with `SKILL.md` at its root and the complete preserved KB inside it.
-- `skill-builder-1.0.0-source.zip`: this repository layout, including tests, maintenance documents, evaluation plans, validation evidence, and the runtime skill.
-- `skill-builder-1.0.0-plugin.zip`: the OpenAI skills-only plugin with root metadata, light/dark icons, notices and the complete runtime. It declares required local execution; no MCP server is included.
+- `skill-builder-<version>.zip` contains the installable `skill-builder/` directory with `SKILL.md` and the complete preserved KB.
+- `skill-builder-<version>-source.zip` contains the repository, tests, maintenance documents, evaluation plans, validation evidence, and runtime skill.
+- `skill-builder-<version>-plugin.zip` contains the OpenAI skills-only plugin, icons, notices, and complete runtime. It requires local execution.
 
 Inspect a staged copy first. Choose the exact host and user/project installation scope, check existing destination ownership/local edits, and then use that host's supported import or copy route. Copy only the runtime skill directory, not the whole repository or an expanded KB. No installer, hook, daemon, shell-profile edit, or automatic update is included. See [the host guides](../docs/compatibility.md) for documented discovery and removal considerations.
 

@@ -64,6 +64,54 @@ class PluginPackageTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 release.validate_plugin(files)
 
+    def test_runtime_navigation_requires_packaged_targets_and_anchors(self):
+        entrypoint = "skills/skill-builder/SKILL.md"
+        for target in ("references/missing.md", "references/cli.md#missing-section", "../../LICENSE.md"):
+            files = self.payload.copy()
+            files[entrypoint] += f"\n[Local resource]({target})\n".encode()
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "runtime link"):
+                release.validate_plugin(files)
+
+    def test_runtime_modes_must_remain_linked_from_entrypoint(self):
+        entrypoint = "skills/skill-builder/SKILL.md"
+        files = self.payload.copy()
+        files[entrypoint] = files[entrypoint].replace(b"](commands/skill-builder-audit.md)", b"](references/cli.md)")
+        with self.assertRaisesRegex(ValueError, "runtime mode"):
+            release.validate_plugin(files)
+
+    def test_markdown_examples_cannot_supply_a_required_route(self):
+        entrypoint = "skills/skill-builder/SKILL.md"
+        route = b"[skill-builder-audit](commands/skill-builder-audit.md)"
+        self.assertIn(route, self.payload[entrypoint])
+        without_audit = self.payload[entrypoint].replace(route, b"Audit")
+        for example in (b"~~~markdown\n" + route + b"\n~~~", b"`" + route + b"`",
+                        b"<!-- " + route + b" -->", b"    " + route):
+            with self.subTest(example=example), self.assertRaisesRegex(ValueError, "runtime mode"):
+                release.validate_plugin({**self.payload, entrypoint: without_audit + b"\n" + example + b"\n"})
+
+    def test_runtime_links_resolve_reference_definitions_and_ignore_examples(self):
+        entrypoint = "skills/skill-builder/SKILL.md"
+        route = b"[skill-builder-audit](commands/skill-builder-audit.md)"
+        document = self.payload[entrypoint].replace(route, b"[skill-builder-audit][AUDIT route]")
+        document += (b"\n[audit route]: <commands/skill-builder-audit.md> \"Audit\"\n"
+                     b"[unused]: missing-unused.md\n\n"
+                     b"[CLI](<references/cli.md#knowledge-base-commands>)\n\n"
+                     b"```markdown\n[example](missing-example.md)\n```\n"
+                     b"\n`[example](missing-inline.md)`\n")
+        self.assertEqual(release.validate_plugin({**self.payload, entrypoint: document})["outcome"], "passed")
+
+        for addition in (b"\n[Actual link][unused]\n", b"\n[Missing heading](#example-heading)\n"
+                         b"\n```markdown\n## Example heading\n```\n"):
+            with self.subTest(addition=addition), self.assertRaisesRegex(ValueError, "runtime link"):
+                release.validate_plugin({**self.payload, entrypoint: document + addition})
+
+    def test_runtime_package_requires_workflow_templates(self):
+        for name in ("ABLATION", "PLAN", "REVIEW"):
+            files = self.payload.copy()
+            del files[f"skills/skill-builder/assets/evaluation/{name}.md.template"]
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "evaluation template"):
+                release.validate_plugin(files)
+
     def test_missing_bad_and_nonsquare_icons_are_refused(self):
         for mode in ("missing", "bad", "nonsquare"):
             files = self.payload.copy()
@@ -109,9 +157,12 @@ class PluginPackageTests(unittest.TestCase):
                                         cwd=root, capture_output=True, timeout=45)
                 self.assertEqual(result.returncode, 2 if no_site else 0, result.stdout + result.stderr)
                 summary = json.loads(result.stdout)
+                saved = json.loads((audited / "summary.json").read_text())
+                self.assertEqual(saved, {name: value for name, value in summary.items() if name != "schema_version"})
                 self.assertEqual(summary["static_checks"], "blocked" if no_site else "passed")
+                checks = json.loads((audited / "static-checks.json").read_text())
+                self.assertEqual(checks["outcome"], summary["static_checks"])
                 if no_site:
-                    checks = json.loads((audited / "static-checks.json").read_text())
                     self.assertIn("PyYAML is unavailable", checks["reason"])
                 self.assertFalse(summary["target_code_executed"])
                 self.assertFalse(summary["release_ready"])

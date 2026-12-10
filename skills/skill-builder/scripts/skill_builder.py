@@ -29,13 +29,19 @@ import types
 from typing import Any
 import zipfile
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 REFERENCE_ROOT = SKILL_ROOT / "references"
 EXPECTED_ARCHIVE_SHA256 = "9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc687ddaabb204"
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
 MAX_RECORD_BYTES = 4 * 1024 * 1024
+MAX_SKILL_NAME_LENGTH = 64
+MAX_DESCRIPTION_LENGTH = 1024
+MAX_AUDIT_DEPTH = 128
+EXIT_COMPLETED = 0
+EXIT_FAILED = 1
+EXIT_BLOCKED = 2
 PROFILES = ("instruction", "resource_assisted", "suite_runtime")
 MODIFIERS = ("network", "publication", "persistent_state", "authenticated_browser", "installer")
 NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z", re.ASCII)
@@ -448,10 +454,10 @@ def write_evaluation_support(output: NewTree, mode: str, subject: str) -> None:
 
 
 def create_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
-    if not 1 <= len(args.name) <= 64 or not NAME_RE.fullmatch(args.name):
-        raise BuilderError("Name must be 1–64 lowercase ASCII letters/digits with single interior hyphens.")
-    if not args.description.strip() or len(args.description) > 1024 or "\0" in args.description:
-        raise BuilderError("Description must be nonblank, NUL-free, and at most 1,024 characters.")
+    if not 1 <= len(args.name) <= MAX_SKILL_NAME_LENGTH or not NAME_RE.fullmatch(args.name):
+        raise BuilderError(f"Name must be 1–{MAX_SKILL_NAME_LENGTH} lowercase ASCII letters/digits with single interior hyphens.")
+    if not args.description.strip() or len(args.description) > MAX_DESCRIPTION_LENGTH or "\0" in args.description:
+        raise BuilderError(f"Description must be nonblank, NUL-free, and at most {MAX_DESCRIPTION_LENGTH:,} characters.")
     description_scalar = yaml_quoted_scalar(args.description)
     destination = checked_destination(args.output)
     selection = select_profile(kb, args.profile, args.modifier, load_overrides(args.overrides))
@@ -480,7 +486,7 @@ def create_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
     emit({"outcome": "scaffold_created", "output": str(destination), "skill": "skills/" + args.name + "/SKILL.md",
           "rule_decisions": 99, "semantic_implementation": "not_run", "host_trials": "not_run", "release_ready": False,
           "evaluation_plan": "EVALUATION-PLAN.md", "evaluation_review": "evaluation-review.json"})
-    return 0
+    return EXIT_COMPLETED
 
 
 def inspect_tree(root: Path, max_files: int, max_file_bytes: int, max_total_bytes: int,
@@ -492,8 +498,8 @@ def inspect_tree(root: Path, max_files: int, max_file_bytes: int, max_total_byte
     entries_seen = 0
     def walk(directory: Path, depth: int = 0) -> None:
         nonlocal total, stopped, entries_seen
-        if depth > 128:
-            omissions.append({"path": directory.relative_to(root).as_posix(), "reason": "maximum_directory_depth_128"})
+        if depth > MAX_AUDIT_DEPTH:
+            omissions.append({"path": directory.relative_to(root).as_posix(), "reason": f"maximum_directory_depth_{MAX_AUDIT_DEPTH}"})
             return
         if entries_seen >= max_entries:
             omissions.append({"path": directory.relative_to(root).as_posix(), "reason": "max_entries_reached; directory entries were not enumerated"})
@@ -566,7 +572,7 @@ def inspect_tree(root: Path, max_files: int, max_file_bytes: int, max_total_byte
             "files": files, "files_recorded": len(files), "entries_seen": entries_seen, "bytes_hashed": total, "omissions": omissions,
             "coverage": "incomplete" if material_omissions else "complete_within_declared_exclusions",
             "tracked_git_coverage": "unknown; Git was not invoked and .git content was excluded",
-            "limits": {"max_files": max_files, "max_entries": max_entries, "max_directory_depth": 128,
+            "limits": {"max_files": max_files, "max_entries": max_entries, "max_directory_depth": MAX_AUDIT_DEPTH,
                        "max_file_bytes": max_file_bytes, "max_total_bytes": max_total_bytes},
             "candidate_code_executed": False, "semantic_review_performed": False,
             "filesystem_race_boundary": "Point-in-time checks, not an operating-system sandbox against adversarial concurrent replacement."}
@@ -639,8 +645,10 @@ def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
                      "No candidate script, test, hook, installer, or repository configuration was executed. No Git commit identity or tracked-file completeness is claimed. Host discovery, functional behavior, permissions, and maintenance support remain untested.\n").encode())
     emit(result)
     if checks["outcome"] == "blocked":
-        return 2
-    return 1 if changed or checks["outcome"] == "failed" or inventory["coverage"] == "incomplete" else 0
+        return EXIT_BLOCKED
+    if changed or checks["outcome"] == "failed" or inventory["coverage"] == "incomplete":
+        return EXIT_FAILED
+    return EXIT_COMPLETED
 
 
 def read_page(kb: KnowledgeBase, path: str, offset: int, limit: int,
@@ -759,7 +767,13 @@ def positive(value: str) -> int:
 
 
 def parser() -> argparse.ArgumentParser:
-    root = JsonParser(description=__doc__)
+    exit_help = ("Process exit status\n"
+                 f"  {EXIT_COMPLETED}  The operation completed within its stated scope.\n"
+                 f"  {EXIT_FAILED}  A check failed or audit coverage was incomplete.\n"
+                 f"  {EXIT_BLOCKED}  A prerequisite, input, or invocation blocked completion.\n"
+                 "     Inspect any audit workspace written before returning.")
+    root = JsonParser(description=__doc__, epilog=exit_help,
+                      formatter_class=argparse.RawDescriptionHelpFormatter)
     root.add_argument("--version", action="version", version="skill-builder " + VERSION)
     commands = root.add_subparsers(dest="command", required=True, parser_class=JsonParser)
     def scope(p: argparse.ArgumentParser) -> None:
@@ -767,17 +781,22 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--modifier", choices=MODIFIERS, action="append", default=[])
         p.add_argument("--overrides", help="Explicit local JSON of rule decisions/reasons; no existing files are changed.")
     create = commands.add_parser("skill-builder-create", help="Create an incomplete project scaffold and all 99 rule decisions.")
-    create.add_argument("--name", required=True)
-    create.add_argument("--description", required=True)
+    create.add_argument("--name", required=True,
+                        help=f"1–{MAX_SKILL_NAME_LENGTH} lowercase ASCII letters/digits with single interior hyphens.")
+    create.add_argument("--description", required=True,
+                        help=f"Nonblank description, at most {MAX_DESCRIPTION_LENGTH:,} Unicode scalar values, without NUL.")
     create.add_argument("--output", required=True, help="New project directory outside installed skill/configuration roots; parent must exist.")
     scope(create)
-    audit = commands.add_parser("skill-builder-audit", help="Prepare a read-only target inventory, static checks, and an incomplete audit workspace.")
+    audit = commands.add_parser("skill-builder-audit",
+                                help="Prepare a read-only target inventory, static checks, and an incomplete audit workspace.",
+                                epilog=exit_help, formatter_class=argparse.RawDescriptionHelpFormatter)
     audit.add_argument("--target", required=True, help="Existing nonsymlink directory; candidate code is never executed.")
     audit.add_argument("--output", required=True, help="New directory outside the target and installed skill roots.")
-    audit.add_argument("--max-files", type=positive, default=10000)
-    audit.add_argument("--max-entries", type=positive, default=50000, help="Total files and directories inspected; directory depth is capped at 128.")
-    audit.add_argument("--max-file-bytes", type=positive, default=16 * 1024 * 1024)
-    audit.add_argument("--max-total-bytes", type=positive, default=128 * 1024 * 1024)
+    audit.add_argument("--max-files", type=positive, default=10000, help="Maximum recorded files and special entries (default: %(default)s).")
+    audit.add_argument("--max-entries", type=positive, default=50000,
+                       help=f"Maximum directory entries inspected (default: %(default)s). Depth is capped at {MAX_AUDIT_DEPTH}.")
+    audit.add_argument("--max-file-bytes", type=positive, default=16 * 1024 * 1024, help="Maximum bytes hashed per file (default: %(default)s).")
+    audit.add_argument("--max-total-bytes", type=positive, default=128 * 1024 * 1024, help="Maximum bytes hashed in the inventory (default: %(default)s).")
     scope(audit)
     profiles = commands.add_parser("profile", help="Return all canonical rules plus scope decisions; no compliance verdict.")
     scope(profiles)
@@ -816,14 +835,14 @@ def main(argv: list[str] | None = None) -> int:
             return audit_project(args, kb)
         if args.command == "profile":
             emit(select_profile(kb, args.profile, args.modifier, load_overrides(args.overrides)))
-            return 0
+            return EXIT_COMPLETED
         if args.command == "check":
             result = {"preservation": kb.verify()}
             if args.record:
                 result["records"] = check_records(kb, args.record)
             outcome = result.get("records", {}).get("outcome", "passed")
             emit({"outcome": outcome, **result})
-            return 2 if outcome == "blocked" else 1 if outcome == "failed" else 0
+            return {"blocked": EXIT_BLOCKED, "failed": EXIT_FAILED}.get(outcome, EXIT_COMPLETED)
         if args.kb_command == "verify":
             emit(kb.verify())
         elif args.kb_command == "list":
@@ -835,7 +854,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.offset is not None or args.limit is not None:
                 emit(read_page(kb, args.path, args.offset if args.offset is not None else 0,
                                args.limit if args.limit is not None else 4096, args.sha256))
-                return 0
+                return EXIT_COMPLETED
             raw = kb.read(args.path)
             if args.sha256 is not None and sha256(raw) != args.sha256:
                 raise BuilderError("Read source identity differs from --sha256.")
@@ -859,12 +878,12 @@ def main(argv: list[str] | None = None) -> int:
             emit({"outcome": "extracted", "output": str(destination), "content_files": len(kb.files),
                   "content_rewritten": False, "code_executed": False,
                   "metadata": "macOS filesystem sidecars remain preserved in the original ZIP; only substantive source files were extracted."})
-        return 0
+        return EXIT_COMPLETED
     except (BuilderError, OSError, zipfile.BadZipFile, KeyError, TypeError, ValueError) as exc:
         # Only our own contract messages are emitted; never dump source/parser bodies.
         message = str(exc) if isinstance(exc, BuilderError) else "Operation could not complete; inspect paths, permissions, archive integrity, and supported inputs."
         emit({"outcome": "blocked", "error": message, "exception_type": type(exc).__name__, "assurance": "No completed semantic or host assurance is implied."})
-        return 2
+        return EXIT_BLOCKED
 
 
 if __name__ == "__main__":

@@ -1,0 +1,64 @@
+{
+  "schema_version": "1.0.0",
+  "summary": "Close the instruction audit review findings and add the requested prose policy. Validate usable package navigation, route bundle licensing questions to the current grant, and publish exit-status meanings through the CLI.",
+  "base_revision": "8bab6eeb7f95a51977e989a1139349fec7044b20",
+  "applicable_rules": ["FMT-008", "CMD-001", "CMD-002", "LIFE-009", "OSS-005"],
+  "reviewed_paths": [
+    "AGENTS.md",
+    "docs/change-impact/2026-12-10-instruction-audit-follow-up.json",
+    "skills/skill-builder/commands/skill-builder-explain.md",
+    "skills/skill-builder/references/cli.md",
+    "skills/skill-builder/references/governance.md",
+    "skills/skill-builder/scripts/skill_builder.py",
+    "tests/test_plugin.py",
+    "tools/build_release.py",
+    "tools/check_project.py"
+  ],
+  "workflows": {
+    "create": {
+      "decision": "updated",
+      "reason": "The package now requires usable links to the creation procedure and referenced material. The shared release guidance directs reuse questions about this bundle to the current grant. The CLI help describes the process contract for local callers.",
+      "owners": [
+        "skills/skill-builder/commands/skill-builder-create.md",
+        "skills/skill-builder/references/governance.md",
+        "skills/skill-builder/scripts/skill_builder.py",
+        "tools/build_release.py"
+      ],
+      "verification": {
+        "status": "passed",
+        "reason": "The Python 3.10 plugin and release suites passed with 12 and 21 tests. A disposable subject was created from the plugin-only payload. The project check with the exact pinned validators and all 151 Python 3.12 tests passed.",
+        "commands": [
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_plugin.py -v",
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_release.py -q",
+          "python3.12 -I -B tools/check_project.py --require-validators (pinned validation environment)",
+          "python3.12 -I -B -m unittest discover -s tests -q (pinned validation environment)"
+        ],
+        "evidence": ["tests/test_plugin.py", "tests/test_release.py"],
+        "limits": "Local package and subject mechanics were exercised. Native selection and agent task completion remain unrun for this revision."
+      }
+    },
+    "audit": {
+      "decision": "updated",
+      "reason": "Examples and comments cannot supply an audit route. Active links resolve to packaged references and headings. The status legend directs reviewers to inspect results even after a nonzero exit, and the shared grant resolves this bundle's current licensing status.",
+      "owners": [
+        "skills/skill-builder/commands/skill-builder-audit.md",
+        "skills/skill-builder/references/cli.md",
+        "skills/skill-builder/scripts/skill_builder.py",
+        "tests/test_plugin.py",
+        "tools/build_release.py"
+      ],
+      "verification": {
+        "status": "passed",
+        "reason": "The Markdown regression first reproduced false passes on the old package check. The updated tests reject example-only routes, accept active inline and reference-style links, and reject missing active destinations and headings. A disposable audit observed exits 0, 1 and 2 with matching saved results and help. All 151 Python 3.12 tests passed, including plugin-only audits with and without the validator.",
+        "commands": [
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_plugin.py -k markdown -v (expected failures before the fix)",
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_plugin.py -v",
+          "python3.12 -I -B -m unittest discover -s tests -q (pinned validation environment)",
+          "python3.12 -I -B scripts/skill_builder.py skill-builder-audit --help (pinned validation environment; runtime path)"
+        ],
+        "evidence": ["tests/test_plugin.py", "tests/test_skill_builder.py"],
+        "limits": "Checks cover this package's Markdown subset and disposable subjects. Native activation and agent explanation remain unrun."
+      }
+    }
+  }
+}

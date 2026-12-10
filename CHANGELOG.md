@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.2 — 2026-12-10
+
+- Shortened the Create, Audit and Explain instructions and kept the complete knowledge base available when needed.
+- Added package checks for active workflow links, heading targets and required evaluation templates, with regression tests for links inside Markdown examples.
+- Added the CLI exit-status legend and restored the link to the current scoped license for reuse and publication questions.
+- Added a prose-retention policy for contributor instructions and documented the instruction audit and its evaluation limits.
+
 ## 1.0.1 — 2026-11-27
 
 - Made the main page easier to scan, with a realistic project-handoff example and concise prompts for setup, Create, Audit, Explain and maintenance.

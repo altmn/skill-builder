@@ -18,7 +18,7 @@ SKILL = ROOT / "skills" / "skill-builder"
 EXPECTED_KB_HASH = "9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc687ddaabb204"
 EXPECTED_FILES = 182
 EXPECTED_BYTES = 76965199
-LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^\s)]+)(?:\s+[^)]*)?\)")
+SOURCE_LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(([^\s)]+)(?:\s+[^)]*)?\)")
 
 
 def load_module(path: Path, name: str):
@@ -39,19 +39,6 @@ def load_module(path: Path, name: str):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def heading_anchors(text: str) -> set[str]:
-    anchors = set()
-    counts: dict[str, int] = {}
-    for line in text.splitlines():
-        if re.match(r"^#{1,6}\s+", line):
-            name = re.sub(r"^#{1,6}\s+", "", line).strip().rstrip("#").strip()
-            name = re.sub(r"[^\w\- ]", "", name.lower()).replace(" ", "-")
-            n = counts.get(name, 0)
-            counts[name] = n + 1
-            anchors.add(name if n == 0 else f"{name}-{n}")
-    return anchors
 
 
 def check(require_validators: bool = False) -> dict:
@@ -118,7 +105,7 @@ def check(require_validators: bool = False) -> dict:
             target = SKILL / path
             if not target.is_file() or target.is_symlink() or not target.resolve().is_relative_to(SKILL):
                 map_errors.append({"id": row["id"], "error": "missing or escaping owner", "owner": owner})
-            elif anchor and anchor not in heading_anchors(target.read_text()):
+            elif anchor and anchor not in release.heading_anchors(target.read_text()):
                 map_errors.append({"id": row["id"], "error": "missing heading anchor", "owner": owner})
     record("rule_owner_contracts", not map_errors, map_errors)
 
@@ -134,9 +121,10 @@ def check(require_validators: bool = False) -> dict:
     record("single_discoverable_runtime_entry", [p.relative_to(SKILL).as_posix() for p in SKILL.rglob("SKILL.md")] == ["SKILL.md"])
 
     missing_links = []
-    for path in (path for path in selected_paths if path.suffix == ".md"):
+    # The package contract above already checks runtime destinations and routes.
+    for path in (path for path in selected_paths if path.suffix == ".md" and not path.is_relative_to(SKILL)):
         body = path.read_text(encoding="utf-8")
-        for link in LINK.findall(body):
+        for link in SOURCE_LINK.findall(body):
             if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", link) or link.startswith("#"):
                 continue
             local = link.split("#", 1)[0].split("?", 1)[0]
