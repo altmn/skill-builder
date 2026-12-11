@@ -62,12 +62,23 @@ class InstructionAuditTests(unittest.TestCase):
 
     def add_review(self, workspace, **overrides):
         raw = (workspace / "inventory.json").read_bytes()
-        rows = json.loads(raw)["files"]
+        inventory = json.loads(raw)
+        rows = inventory["files"] + inventory.get("scoped_sources", [])
         reference = {"path": "AGENTS.md", "lines": [2, 2]}
+        sections = []
+        for row in rows:
+            path = row["repo_path"]
+            if row.get("text_candidate") and row.get("canonical_path", path) == path:
+                sections.append({"source": {"path": path},
+                                 "audience": "agent" if path == "AGENTS.md" else "non_instruction",
+                                 "reason": "The fixture defines the audience for these bytes."})
         review = {"inventory_sha256": hashlib.sha256(raw).hexdigest(),
                   "coverage": {"status": "complete", "screened": [row["repo_path"] for row in rows], "gaps": []},
+                  "sections": sections,
                   "bindings": [], "claims": [{"source": reference, "claim": "Use UTF-8.", "disposition": "judgment",
-                                              "evidence": {"reason": "The preferred encoding is explicit.", "sources": []}}],
+                                              "evidence": {"reason": "The fixture names the encoding.",
+                                                           "sources": [], "decision": "Encoding of the name.",
+                                                           "candidate": "Encode names as UTF-8."}}],
                   "evaluation": {"status": "unrun", "scores": [], "plan": {
                       "tasks": [], "blocked_reason": "The fixture supplies no representative task.",
                   }}}
@@ -95,6 +106,7 @@ class InstructionAuditTests(unittest.TestCase):
             "request": "Verify the expected encoded result.",
             "rubric": [{"check": "Matches expected UTF-8 bytes", "points": 10}],
             "hard_gates": ["The target remains unchanged"],
+            "native_routing": {"not_applicable": "This fixture has no native skill route."},
         }
         evaluation = {"status": "unrun", "scores": [], "plan": {
             "tasks": [task], "minimum_gain": 2,
@@ -138,11 +150,124 @@ class InstructionAuditTests(unittest.TestCase):
         inventory = output / "inventory.json"
         data = json.loads(inventory.read_bytes())
         del data["evaluation_plan_version"]
+        del data["claim_review_version"]
         inventory.write_text(json.dumps(data))
         self.add_review(output, evaluation={"status": "unrun", "scores": []})
         self.add_report(output)
         result = self.validate(output)
         self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_complete_review_accounts_for_agent_claims_and_mixed_sections(self):
+        (self.repo / "AGENTS.md").write_text(
+            "# Agent instructions\nUse UTF-8.\n\n# Human examples\nCopy an example.\n\n# Reserved agent notes\n")
+        _, output = self.inventory(self.repo)
+        valid = self.add_review(output)
+        valid["sections"][0]["source"]["lines"] = [1, 2]
+        valid["sections"].append({"source": {"path": "AGENTS.md", "lines": [4, 5]},
+                                  "audience": "human", "reason": "These lines are examples for contributors."})
+        valid["sections"].append({"source": {"path": "AGENTS.md", "lines": [7, 7]},
+                                  "audience": "agent", "reason": "The heading reserves space for agent instructions.",
+                                  "no_claims": "The section contains only its heading."})
+        self.add_review(output, **valid)
+        self.add_report(output)
+        self.assertEqual(self.validate(output).returncode, 0)
+        missing_span = deepcopy(valid)
+        missing_span["sections"].pop()
+        blanket = deepcopy(valid)
+        blanket["sections"] = []
+        generic = deepcopy(valid)
+        del generic["claims"][0]["evidence"]["candidate"]
+        human_claim = deepcopy(valid)
+        human_claim["claims"][0]["source"]["lines"] = [5, 5]
+        for review, error in [
+            ({**valid, "claims": []}, b"needs claims or a reason it has none"),
+            (blanket, b"needs a section assessment for AGENTS.md"),
+            (missing_span, b"leaves unclassified lines in AGENTS.md"),
+            (generic, b"decision it affects and concise candidate wording"),
+            (human_claim, b"must belong to a section with agent-facing claims"),
+        ]:
+            with self.subTest(error=error):
+                self.add_review(output, **review)
+                result = self.validate(output)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn(error, result.stdout)
+    def test_preserved_claim_needs_an_active_marker_citation(self):
+        (self.repo / "AGENTS.md").write_text(
+            "# Agent rules\nKeep the source policy.\n```markdown\n**PRESERVE AS PROSE**\n```\n\n**PRESERVE AS PROSE**\n")
+        _, output = self.inventory(self.repo)
+        valid = self.add_review(output)
+        claim = valid["claims"][0]
+        claim["disposition"] = "preserved"
+        claim["evidence"] = {"reason": "The source marks the policy for retention.", "sources": []}
+        self.add_review(output, **valid)
+        self.assertIn(b"needs a line citation", self.validate(output, "--coverage-only").stdout)
+        claim["evidence"]["marker"] = {"path": "AGENTS.md", "lines": [4, 4]}
+        self.add_review(output, **valid)
+        self.assertIn(b"must cite an active preservation marker", self.validate(output, "--coverage-only").stdout)
+        claim["evidence"]["marker"]["lines"] = [7, 7]
+        self.add_review(output, **valid)
+        self.add_report(output)
+        self.assertEqual(self.validate(output).returncode, 0)
+
+    def test_json_pointer_addresses_dotted_and_escaped_keys_and_reports_the_locator(self):
+        (self.repo / "plugin.json").write_text(json.dumps({
+            "extensions": {"com.openai": {"a/b~c": ["A prompt"]}},
+            "legacy": ["A prompt"],
+        }))
+        _, output = self.inventory(self.repo)
+        valid = self.add_review(output)
+        citations = valid["claims"][0]["evidence"]["sources"]
+        citations.extend([
+            {"path": "plugin.json", "pointer": "/extensions/com.openai/a~1b~0c/0"},
+            {"path": "plugin.json", "field": "legacy.00"},
+        ])
+        self.add_review(output, **valid)
+        self.add_report(output)
+        self.assertEqual(self.validate(output).returncode, 0)
+        for pointer, error in [
+            ("/extensions/com.openai/a~1b~0c/1", b"Cited JSON field does not exist"),
+            ("/extensions/com.openai/a~1b~0c/00", b"Cited JSON field does not exist"),
+            ("/extensions/com.openai/~2", b"Invalid JSON Pointer"),
+        ]:
+            with self.subTest(pointer=pointer):
+                citations[0]["pointer"] = pointer
+                self.add_review(output, **valid)
+                result = self.validate(output)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn(error, result.stdout)
+                self.assertIn(f"plugin.json JSON Pointer '{pointer}'".encode(), result.stdout)
+
+    def test_native_routing_plan_uses_neutral_requests_and_evidence_bound_read_order(self):
+        _, output = self.inventory(self.repo)
+        passage = {"path": "AGENTS.md", "lines": [2, 2]}
+        trigger = {"path": "setup.py", "lines": [1, 1]}
+        task = {"name": "Verify encoded output", "source": trigger, "request": "Verify encoded output.",
+                "rubric": [{"check": "Matches the expected result", "points": 10}],
+                "hard_gates": ["The target remains unchanged"],
+                "native_routing": {"checks": [{"passage": passage, "trigger": trigger, "expect": "read_after"}]}}
+        evaluation = {"status": "unrun", "scores": [], "plan": {
+            "tasks": [task], "leak_probes": ["Check alternate copies"], "minimum_gain": 2,
+        }}
+        self.add_review(output, evaluation=evaluation)
+        self.add_report(output)
+        plan = (output / "EVALUATION-PLAN.md").read_text()
+        self.assertIn("9 total", plan)
+        self.assertIn("6 native sessions total", plan)
+        self.assertIn("Read AGENTS.md, lines 2–2 after evidence from setup.py, lines 1–1 has been returned.", plan)
+        self.assertIn("Score routing checks independently of blinded answer quality.", plan)
+        for field, value, error in [
+            ("request", "Use $ci-health to verify encoded output.", b"needs a skill-neutral request"),
+            ("native_routing", {"checks": [{"passage": passage, "expect": "read_after"}]}, b"with trigger"),
+            ("native_routing", {"checks": [{"passage": passage, "trigger": passage, "expect": "read_after"}]},
+             b"needs a distinct trigger citation"),
+        ]:
+            with self.subTest(field=field, error=error):
+                invalid = deepcopy(evaluation)
+                invalid["plan"]["tasks"][0][field] = value
+                self.add_review(output, evaluation=invalid)
+                result = self.validate(output)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn(error, result.stdout)
 
     def test_repository_without_a_skill_gets_byte_inventory_and_never_runs_target(self):
         (self.repo / "conventions").write_bytes("rules for AI agents\n".encode("utf-16"))
@@ -361,17 +486,81 @@ class InstructionAuditTests(unittest.TestCase):
         data = json.loads((output / "inventory.json").read_bytes())
         self.assertEqual(data["git"]["tracked_paths"], 1)
         self.assertEqual([row["repo_path"] for row in data["files"]], ["skills/one/SKILL.md"])
-        governing = (self.repo / "AGENTS.md").read_bytes()
-        self.add_review(output, additional_sources=[{"path": "AGENTS.md", "size_bytes": len(governing),
-                                                    "sha256": hashlib.sha256(governing).hexdigest(),
-                                                    "reason": "Governs the selected skill directory."}],
-                        coverage={"status": "complete", "screened": ["AGENTS.md", "skills/one/SKILL.md"], "gaps": []})
+        self.assertEqual([row["repo_path"] for row in data["scoped_sources"]], ["AGENTS.md"])
+        self.add_review(output)
         self.add_report(output)
         self.assertEqual(self.validate(output).returncode, 0)
         (self.repo / "AGENTS.md").write_text("An unrelated edit after the audit.\n")
         invalid = self.validate(output)
         self.assertEqual(invalid.returncode, 2)
         self.assertIn(b"Referenced source changed", invalid.stdout)
+
+    def test_single_skill_discovers_registered_projection_and_rejects_false_aliases(self):
+        original = "skills/one/SKILL.md"
+        guide = "skills/one/guide.md"
+        manifest = "dist/local/.codex-plugin/plugin.json"
+        projected = "dist/local/published-skills/one/SKILL.md"
+        divergent = "dist/local/published-skills/one/guide.md"
+        files = {
+            original: "Agent instructions.\n", guide: "Original guide.\n",
+            "skills/two/SKILL.md": "Sibling.\n",
+            "skills/AGENTS.override.md": "Scoped rules.\n",
+            ".agents/plugins/marketplace.json": json.dumps({"plugins": [
+                {"source": {"source": "local", "path": "./dist/local"}}, {"source": "./"},
+            ]}),
+            ".gitignore": "dist/\n",
+            manifest: json.dumps({"skills": "./published-skills/"}),
+            projected: "Agent instructions.\n", divergent: "Staged variant.\n",
+            "dist/local/published-skills/two/SKILL.md": "Staged sibling.\n",
+        }
+        for path, text in files.items():
+            member = self.repo / path
+            member.parent.mkdir(parents=True, exist_ok=True)
+            member.write_text(text)
+        before = snapshot(self.repo)
+        result, output = self.inventory(self.repo / "skills/one")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        inventory = json.loads((output / "inventory.json").read_bytes())
+        self.assertEqual({row["repo_path"] for row in inventory["files"]}, {original, guide})
+        scoped = {row["repo_path"] for row in inventory["scoped_sources"]}
+        self.assertEqual(scoped, {"AGENTS.md", "skills/AGENTS.override.md", ".agents/plugins/marketplace.json",
+                                 manifest, projected, divergent})
+        bindings = {row["source"]["path"]: row for row in inventory["bindings"]}
+        self.assertEqual(bindings[projected]["canonical"], {"path": original})
+        self.assertTrue(bindings[projected]["same_bytes"])
+        self.assertEqual(bindings[divergent]["canonical"], {"path": divergent})
+        self.assertFalse(bindings[divergent]["same_bytes"])
+        supplement = "manual-copy.md"
+        contents = (self.repo / divergent).read_bytes()
+        (self.repo / supplement).write_bytes(contents)
+        valid = self.add_review(output, additional_sources=[{
+            "path": supplement, "size_bytes": len(contents), "sha256": hashlib.sha256(contents).hexdigest(),
+            "reason": "An additional path adopted by repository rules.", "canonical_path": divergent,
+        }])
+        self.add_report(output)
+        self.assertEqual(self.validate(output).returncode, 0)
+        valid["additional_sources"][0]["canonical_path"] = guide
+        self.add_review(output, **valid)
+        result = self.validate(output)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn(b"Projection manual-copy.md must be byte-identical", result.stdout)
+        (self.repo / supplement).unlink()
+        self.assertEqual(before, snapshot(self.repo))
+
+        projected_file = self.repo / projected
+        outside = self.root / "outside.md"
+        outside.write_text("Agent instructions.\n")
+        projected_file.unlink()
+        projected_file.symlink_to(outside)
+        before = snapshot(self.repo)
+        result, output = self.inventory(self.repo / "skills/one", label="symlink-projection")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        inventory = json.loads((output / "inventory.json").read_bytes())
+        self.assertNotIn(projected, {row["repo_path"] for row in inventory["scoped_sources"]})
+        blocked = next(row for row in inventory["bindings"] if row["source"]["path"] == projected)
+        self.assertEqual(blocked["availability"], "unavailable")
+        self.assertIsNone(blocked["sha256"])
+        self.assertEqual(before, snapshot(self.repo))
 
     def test_skill_inventory_covers_only_selected_subtree_and_identifies_ancestors(self):
         skills = self.repo / "skills"

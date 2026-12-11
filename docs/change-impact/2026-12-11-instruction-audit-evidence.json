@@ -1,0 +1,45 @@
+{
+  "schema_version": "1.0.0",
+  "summary": "Validate section and claim evidence, discover bounded single-skill bindings, plan native routing separately from answer grading, and support exact JSON Pointer citations.",
+  "reviewed_paths": [
+    "skills/skill-builder/commands/audit-agent-instructions.md",
+    "skills/skill-builder/references/cli.md",
+    "skills/skill-builder/scripts/instruction_audit.py",
+    "tests/test_instruction_audit.py"
+  ],
+  "workflows": {
+    "create": {
+      "decision": "no_change_needed",
+      "reason": "The changed inventory and report contracts run in the instruction audit, including when called by the general audit. Skill creation uses the existing scaffold and target evaluation preparation.",
+      "owners": ["skills/skill-builder/commands/skill-builder-create.md"],
+      "verification": {
+        "status": "passed",
+        "reason": "The pinned full suite covers creation of a separate subject with target-specific worksheets and evidence.",
+        "commands": ["python3.12 -I -B -m unittest discover -s tests -v"],
+        "evidence": ["tests/test_target_workflows.py"]
+      }
+    },
+    "audit": {
+      "decision": "updated",
+      "reason": "New reviews account for agent-facing sections and cite evidence for protected and retained claims. A single-skill inventory now resolves repo-local governing and registration candidates. The plan requires neutral requests and separates native routing checks from blinded answer grading. The JSON Pointer locator coexists with historical field citations.",
+      "owners": [
+        "skills/skill-builder/commands/audit-agent-instructions.md",
+        "skills/skill-builder/references/cli.md",
+        "skills/skill-builder/scripts/instruction_audit.py"
+      ],
+      "verification": {
+        "status": "passed",
+        "reason": "Python 3.10 and the pinned suite exercise the four fixes and read-only scope. A detached subject report verified 15 selected files and 18 scoped files, including 15 byte-identical projections. The new and legacy subject reports validated. The general audit shared its inventory with the instruction phase.",
+        "commands": [
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_instruction_audit.py -v",
+          "python3.12 -I -B -m unittest discover -s tests -v",
+          "python3.12 -I -B tools/check_project.py --require-validators",
+          "python3.12 -I -B -S skills/skill-builder/scripts/skill_builder.py audit-agent-instructions --scope skill --target <subject-skill> --output <detached-report>",
+          "python3.12 -I -B -S skills/skill-builder/scripts/skill_builder.py validate-instruction-report --workspace <detached-report>"
+        ],
+        "evidence": ["tests/test_instruction_audit.py", "tests/test_skill_builder.py"],
+        "consequence": "The subject's separate portable format check rejects two deliberate sibling skill links outside the selected root. The instruction report validates those handoff citations within the repository. Claim review remains partial and native behavior is unrun."
+      }
+    }
+  }
+}

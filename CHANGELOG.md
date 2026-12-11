@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.3 — 2026-12-11
+
+- Required section-level evidence for complete instruction reviews and marker citations for protected claims.
+- Discovered repository-local governors and registered copies in single-skill audits, with verified byte identity for shared claim ledgers.
+- Separated native routing checks from blinded answer grading and required skill-neutral requests.
+- Added JSON Pointer citations with source-aware errors while retaining support for earlier reports.
+
 ## 1.1.2 — 2026-12-11
 
 - Recognized Codex marketplace entries registered at the repository root.

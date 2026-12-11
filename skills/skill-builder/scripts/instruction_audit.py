@@ -14,6 +14,12 @@ import uuid
 INDEX_BYTES = 16 * 1024 * 1024
 GIT_TIMEOUT = 15
 MARKETPLACES = {".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json"}
+GOVERNING_FILES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", ".claude/CLAUDE.md")
+CLAIM_REVIEW_VERSION = 1
+EVALUATION_PLAN_VERSION = 2
+PRESERVATION_MARKER = "**PRESERVE AS PROSE**"
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+SKILL_SELECTOR = re.compile(r"(?<![\w$])\$[a-z][\w:-]*")
 DECLARED_EXCLUSION = "explicit_development_or_git_metadata_exclusion"
 UNRUN = "The study is unrun."
 CONDITIONS = {
@@ -54,6 +60,22 @@ def plan_text(value, label):
     require(nonblank(value) and value == value.strip() and value.splitlines() == [value],
             f"Enter a single line for {label}.")
     return re.sub(r"([\\`*_\[\]<>])", r"\\\1", value)
+
+
+def marker_lines(lines):
+    fence = ""
+    for number, line in enumerate(lines, 1):
+        match = FENCE.fullmatch(line)
+        if match:
+            delimiter, suffix = match.groups()
+            if not fence:
+                fence = delimiter
+            elif delimiter.startswith(fence) and not suffix.strip():
+                fence = ""
+        elif not fence:
+            content = line.lstrip(" ")
+            if len(line) - len(content) < 4 and content.rstrip(" \t") == PRESERVATION_MARKER:
+                yield number
 
 
 def git_command(root):
@@ -162,6 +184,28 @@ def binding(registrar, content, role, digest=None, canonical=None, **extra):
             "exposure": "discovered", **extra}
 
 
+def local_registrations(builder, catalogs):
+    for path, catalog in sorted(catalogs.items()):
+        plugins = catalog.get("plugins") if isinstance(catalog, dict) else None
+        if not isinstance(plugins, list):
+            yield source(path), None, "Unreadable marketplace structure."
+            continue
+        for index, plugin in enumerate(plugins):
+            entry = source(path, field=f"plugins.{index}.source")
+            value = plugin.get("source") if isinstance(plugin, dict) else None
+            local = value.get("path") if isinstance(value, dict) and value.get("source") == "local" else value
+            if not isinstance(local, str) or not (isinstance(value, dict) or local.startswith(".")):
+                continue
+            prefix = "." if local in {".", "./"} else local.removeprefix("./").rstrip("/")
+            try:
+                if prefix != ".":
+                    builder.safe_relative(prefix)
+            except builder.BuilderError:
+                yield entry, None, "Local source escapes or has an unsupported path."
+            else:
+                yield entry, PurePosixPath(prefix), None
+
+
 class BindingDiscovery:
     def __init__(self, target, root, builder):
         self.prefix = target.relative_to(root)
@@ -197,49 +241,27 @@ class BindingDiscovery:
                    if PurePosixPath(path).name == "SKILL.md" and row.get("text_candidate")}
         projected = set()
         found = []
-        for path, catalog in sorted(self.catalogs.items()):
-            plugins = catalog.get("plugins") if isinstance(catalog, dict) else None
-            if not isinstance(plugins, list):
-                found.append(binding(source(path), source(path), "registration", reason="Unreadable marketplace structure."))
+        for entry, base, error in local_registrations(self.builder, self.catalogs):
+            if error:
+                found.append(binding(entry, entry, "registration", reason=error))
                 continue
-            for index, plugin in enumerate(plugins):
-                entry = source(path, field=f"plugins.{index}.source")
-                value = plugin.get("source") if isinstance(plugin, dict) else None
-                local = value.get("path") if isinstance(value, dict) and value.get("source") == "local" else value
-                if not isinstance(local, str) or not (isinstance(value, dict) or local.startswith(".")):
-                    continue
-                prefix = "." if local in {".", "./"} else local.removeprefix("./").rstrip("/")
-                try:
-                    if prefix != ".":
-                        self.builder.safe_relative(prefix)
-                except self.builder.BuilderError:
-                    found.append(binding(entry, entry, "registration", reason="Local source escapes or has an unsupported path."))
-                    continue
-                base = PurePosixPath(prefix)
-                # Marketplace local sources are relative to the marketplace's repository root.
-                matches = []
-                for candidate in entries:
-                    candidate_path = PurePosixPath(candidate)
-                    if candidate_path.is_relative_to(base):
-                        suffix = candidate_path.relative_to(base).parts
-                        if suffix and suffix[0] in {"SKILL.md", "skills"}:
-                            matches.append(candidate)
-                if not matches:
-                    found.append(binding(entry, entry, "registration", reason="No hashed skill entry at the registered local source."))
-                for candidate in matches:
-                    row = entries[candidate]
-                    suffix = PurePosixPath(candidate).relative_to(base).as_posix()
-                    original = entries.get(suffix)
-                    related = suffix if original is not None and suffix != candidate else None
-                    alias = related if related and original["sha256"] == row["sha256"] else None
-                    row.update(role="registered_projection" if related else "skill_entry", reachability="registered",
-                               canonical_path=alias or candidate)
-                    if related:
-                        projected.add(candidate)
-                    found.append(binding(entry, source(candidate), "registered_skill", row["sha256"],
-                                         canonical=source(alias) if alias else None, projection_of=related,
-                                         same_bytes=(alias is not None) if related else None,
-                                         exposure_risk="alternate_retrieval" if alias else None))
+            # Marketplace local sources are relative to the marketplace's repository root.
+            matches = []
+            for candidate in entries:
+                candidate_path = PurePosixPath(candidate)
+                if candidate_path.is_relative_to(base):
+                    suffix = candidate_path.relative_to(base).parts
+                    if suffix and suffix[0] in {"SKILL.md", "skills"}:
+                        matches.append(candidate)
+            if not matches:
+                found.append(binding(entry, entry, "registration", reason="No hashed skill entry at the registered local source."))
+            for candidate in matches:
+                row = entries[candidate]
+                suffix = PurePosixPath(candidate).relative_to(base).as_posix()
+                related = suffix if suffix in entries and suffix != candidate else None
+                found.append(projection_binding(entry, row, entries.get(related), role="registered_skill"))
+                if related:
+                    projected.add(candidate)
         canonical_by_digest = {}
         for path, row in sorted(entries.items()):
             if path not in projected:
@@ -254,6 +276,138 @@ class BindingDiscovery:
                                  canonical=source(possible[0]) if len(possible) == 1 else None,
                                  exposure_risk="alternate_retrieval"))
         return found
+
+
+def projection_binding(registrar, row, original, *, role):
+    path = row["repo_path"]
+    related = original["repo_path"] if original else None
+    same = original["sha256"] == row["sha256"] if original else None
+    row.update(role="registered_projection" if original else "skill_entry", reachability="registered",
+               canonical_path=related if same else path)
+    return binding(registrar, source(path), role, row["sha256"], canonical=source(row["canonical_path"]),
+                   projection_of=related, same_bytes=same,
+                   exposure_risk="alternate_retrieval" if original else None)
+
+
+class ScopedResources:
+    """Probe explicit repo-local paths without extending the primary tree walk."""
+
+    def __init__(self, root, builder, inventory):
+        self.root = root
+        self.builder = builder
+        self.limits = inventory["limits"]
+        self.files_left = self.limits["max_files"] - inventory["files_recorded"]
+        self.entries_left = self.limits["max_entries"] - inventory["entries_seen"]
+        self.bytes_left = self.limits["max_total_bytes"] - inventory["bytes_hashed"]
+        self.rows = {}
+        self.probed = {}
+        self.unavailable = set()
+        self.bindings = []
+
+    def read(self, path, registrar, role):
+        if path in self.probed:
+            return self.probed[path]
+        result = (None, None)
+        try:
+            require(self.entries_left > 0, "Scoped path budget exhausted.")
+            self.entries_left -= 1
+            member = self.root / path
+            require(member.resolve() == member, "Scoped path traverses a symbolic link.")
+            member.lstat()
+            require(self.files_left > 0, "Scoped file budget exhausted.")
+            data = self.builder.bounded_read(member, min(self.bytes_left, self.limits["max_file_bytes"]))
+            self.files_left -= 1
+            self.bytes_left -= len(data)
+            row = {"repo_path": path, "status": "hashed", "size_bytes": len(data),
+                   "sha256": self.builder.sha256(data), "text_candidate": self.builder.text_candidate(data),
+                   "role": role}
+            self.rows[path] = row
+            result = row, data if role in {"marketplace", "plugin_manifest"} else None
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except (OSError, RuntimeError, AuditError, self.builder.BuilderError):
+            self.unavailable.add(path)
+            self.bindings.append(binding(registrar, source(path), role,
+                                         reason="Scoped path could not be read within the audit boundary and limits."))
+        self.probed[path] = result
+        return result
+
+    def json(self, path, registrar, role):
+        row, data = self.read(path, registrar, role)
+        if row is not None:
+            try:
+                value = self.builder.parse_json(data)
+                require(isinstance(value, dict), "Expected a JSON object.")
+                return value
+            except (AuditError, self.builder.BuilderError):
+                self.unavailable.add(path)
+                self.bindings.append(binding(registrar, source(path), role, reason="Scoped JSON could not be parsed."))
+        return None
+
+    def discover(self, prefix, ancestors, primary):
+        for directory in ancestors:
+            for name in GOVERNING_FILES:
+                path = (directory.relative_to(self.root) / name).as_posix()
+                locator = source(path)
+                row, _ = self.read(path, locator, "governing_candidate")
+                if row is not None:
+                    self.bindings.append(binding(locator, locator, "governing_candidate", row["sha256"]))
+        catalogs = {path: self.json(path, source(path), "marketplace") for path in sorted(MARKETPLACES)}
+        for registrar, base, error in local_registrations(
+                self.builder, {path: catalog for path, catalog in catalogs.items() if catalog is not None}):
+            if error:
+                self.bindings.append(binding(registrar, registrar, "registration", reason=error))
+                continue
+            self.registered_skill(registrar, base, prefix, primary)
+
+    def registered_skill(self, registrar, base, prefix, primary):
+        original = (prefix / "SKILL.md").as_posix()
+        if original not in primary or not primary[original].get("text_candidate"):
+            return
+        if base == prefix:
+            self.bindings.append(projection_binding(registrar, primary[original], None, role="registered_skill"))
+            return
+        plugin_dir = ".claude-plugin" if registrar["path"].startswith(".claude-plugin/") else ".codex-plugin"
+        manifest = (base / plugin_dir / "plugin.json").as_posix()
+        manifest_value = self.json(manifest, registrar, "plugin_manifest")
+        if manifest in self.unavailable:
+            return
+        directory = (manifest_value or {}).get("skills", "skills")
+        try:
+            require(isinstance(directory, str), "Expected a local skills directory.")
+            if directory in {".", "./"}:
+                directory = "."
+            else:
+                directory = self.builder.safe_relative(directory.removeprefix("./").rstrip("/"))
+        except (AuditError, self.builder.BuilderError):
+            self.bindings.append(binding(registrar, source(manifest), "registration",
+                                         reason="The manifest skills path is unsupported."))
+            return
+        skills_root = base / directory
+        if prefix.is_relative_to(skills_root) and prefix != skills_root:
+            self.bindings.append(projection_binding(registrar, primary[original], None, role="registered_skill"))
+            if manifest in self.rows:
+                self.bindings.append(binding(registrar, source(manifest), "plugin_manifest", self.rows[manifest]["sha256"]))
+            return
+        if base == PurePosixPath(".") or prefix.parts[:1] != ("skills",):
+            return
+        staged = skills_root / PurePosixPath(*prefix.parts[1:])
+        path = (staged / "SKILL.md").as_posix()
+        if path in primary:
+            return
+        row, _ = self.read(path, registrar, "registered_projection")
+        if row is None:
+            return
+        if manifest in self.rows:
+            self.bindings.append(binding(registrar, source(manifest), "plugin_manifest", self.rows[manifest]["sha256"]))
+        self.bindings.append(projection_binding(registrar, row, primary[original], role="registered_skill"))
+        for canonical, original_row in primary.items():
+            if canonical == original or original_row["status"] != "hashed":
+                continue
+            counterpart = (staged / PurePosixPath(canonical).relative_to(prefix)).as_posix()
+            projected, _ = self.read(counterpart, registrar, "registered_projection")
+            if projected is not None:
+                self.bindings.append(projection_binding(registrar, projected, original_row, role="registered_projection"))
 
 
 def audit_inputs(target, builder, *, scope="auto", repository_root=None, general=False):
@@ -293,10 +447,14 @@ def inventory_for_target(target, builder, inputs, limits):
         row.setdefault("reachability", "unknown")
         row.setdefault("role", "unclassified")
     ancestors = [p for p in target.parents if p.is_relative_to(repository)] if scope == "skill" else ()
+    scoped = ScopedResources(repository, builder, inventory)
+    if ancestors:
+        scoped.discover(discover.prefix, reversed(ancestors), rows)
     inventory.update(scope=scope, repository_root=str(repository), output_boundary=str(boundary), git=git,
-                     tracked_git_coverage=git["status"], bindings=bindings,
+                     tracked_git_coverage=git["status"], bindings=[*bindings, *scoped.bindings],
+                     scoped_sources=list(scoped.rows.values()),
                      governing_directories=[str(p) for p in reversed(ancestors)], audience_review="not_run",
-                     evaluation_plan_version=1)
+                     claim_review_version=CLAIM_REVIEW_VERSION, evaluation_plan_version=EVALUATION_PLAN_VERSION)
     return inventory
 
 
@@ -335,8 +493,12 @@ class ReportReview:
         self.rows = {row["repo_path"]: row for row in files}
         self.sources = self.rows.copy()
         self.source_bytes = {}
+        self.source_lines = {}
+        self.source_json = {}
         self.read_bytes_total = 0
         self.bindings = list(self.inventory["bindings"])
+        self.section_review = self.inventory.get("claim_review_version")
+        require(self.section_review in (None, CLAIM_REVIEW_VERSION), "Unsupported claim review version.")
         require(len(self.rows) == len(files) == self.inventory["files_recorded"] and
                 sum(row["size_bytes"] for row in files if row["status"] == "hashed") == self.inventory["bytes_hashed"],
                 "Inventory file counts or hashed byte totals do not agree.")
@@ -352,14 +514,33 @@ class ReportReview:
                 "Filesystem coverage does not agree with its omissions.")
         target = builder.audit_target(self.inventory["target"])
         require(target.is_relative_to(self.root), "Inventory target is outside its repository boundary.")
+        self.scoped = set()
+        for row in array_value(self.inventory.get("scoped_sources", []), "scoped sources"):
+            row = object_value(row, "scoped source")
+            path = self.extra_path(row.get("repo_path"), target)
+            require(row.get("status") == "hashed", f"Scoped source {path} is missing its hash.")
+            self.sources[path] = row
+            self.scoped.add(path)
         for row in array_value(self.review.get("additional_sources", []), "additional sources"):
             row = object_value(row, "additional source")
-            path = builder.safe_relative(row.get("path"))
-            require(self.inventory["scope"] == "skill" and not (self.root / path).is_relative_to(target)
-                    and path not in self.sources and nonblank(row.get("reason")),
-                    "Additional sources must be unique references outside the selected skill and inside its repository.")
+            path = self.extra_path(row.get("path"), target)
+            require(nonblank(row.get("reason")), f"Additional source {path} needs its scope evidence.")
             self.sources[path] = {**row, "status": "hashed"}
-            self.read_source(path)
+            self.sources[path]["text_candidate"] = builder.text_candidate(self.read_source(path))
+        for path, row in self.sources.items():
+            alias = row.get("canonical_path", path)
+            if alias != path:
+                canonical = self.sources.get(builder.safe_relative(alias), {})
+                require(canonical.get("canonical_path", alias) == alias
+                        and self.read_source(alias) == self.read_source(path),
+                        f"Projection {path} must be byte-identical to canonical source {alias}.")
+
+    def extra_path(self, value, target):
+        path = self.builder.safe_relative(value)
+        require(self.inventory["scope"] == "skill" and not (self.root / path).is_relative_to(target)
+                and path not in self.sources,
+                f"Additional source {path} must be unique and outside the selected skill but inside its repository.")
+        return path
 
     def artifact(self, path):
         path = self.builder.safe_relative(path)
@@ -371,39 +552,110 @@ class ReportReview:
     def read_source(self, path):
         if path not in self.source_bytes:
             row = self.sources.get(path)
-            require(row and row.get("status") == "hashed", "Source reference must identify inventoried bytes.")
+            require(row and row.get("status") == "hashed", f"Source reference {path} must identify inventoried bytes.")
             file = self.root / self.builder.safe_relative(path)
-            require(file.resolve() == file and file.is_file(), "Source reference is missing or traverses a symbolic link.")
+            require(file.resolve() == file and file.is_file(),
+                    f"Source reference {path} is missing or traverses a symbolic link.")
             limits = self.inventory["limits"]
             remaining = limits["max_total_bytes"] - self.read_bytes_total
             data = self.builder.bounded_read(file, min(remaining, limits["max_file_bytes"]))
             require(len(data) == row.get("size_bytes") and self.builder.sha256(data) == row.get("sha256"),
-                    "Referenced source changed since it was inventoried.")
+                    f"Referenced source changed since it was inventoried: {path}.")
             self.source_bytes[path] = data
             self.read_bytes_total += len(data)
         return self.source_bytes[path]
 
+    def lines(self, path):
+        if path not in self.source_lines:
+            try:
+                self.source_lines[path] = self.builder.decoded_text(self.read_source(path)).splitlines()
+            except UnicodeError as exc:
+                raise AuditError(f"Source reference {path} is not decodable text.") from exc
+        return self.source_lines[path]
+
     def reference(self, ref, *, positioned=False):
         ref = object_value(ref, "source reference")
         path = self.builder.safe_relative(ref.get("path"))
-        data = self.read_source(path)
-        lines, field = ref.get("lines"), ref.get("field")
-        require(not (lines is not None and field is not None), "Choose a line range or JSON field per reference.")
-        require(not positioned or lines is not None or field is not None, "Claim must cite source lines or a JSON field.")
-        if lines is not None:
+        self.read_source(path)
+        locators = ref.keys() & {"lines", "field", "pointer"}
+        require(len(locators) <= 1, f"Choose a line range, JSON field, or JSON Pointer for {path}.")
+        require(not positioned or locators, f"Claim must cite source lines, a JSON field, or JSON Pointer in {path}.")
+        if "lines" in locators:
+            lines = ref["lines"]
             require(isinstance(lines, list) and len(lines) == 2 and all(type(n) is int for n in lines) and
-                    1 <= lines[0] <= lines[1] <= len(self.builder.decoded_text(data).splitlines()),
-                    "Source line range is outside inventoried text.")
-        if field is not None:
-            require(nonblank(field), "Expected a JSON field path.")
-            value = self.builder.parse_json(data)
-            for key in field.split("."):
-                if isinstance(value, list) and key.isascii() and key.isdecimal() and int(key) < len(value):
-                    value = value[int(key)]
-                else:
-                    require(isinstance(value, dict) and key in value, "Cited JSON field does not exist.")
+                    1 <= lines[0] <= lines[1] <= len(self.lines(path)),
+                    f"Source line range is outside inventoried text: {path} {lines!r}.")
+        if locators & {"field", "pointer"}:
+            pointer = "pointer" in locators
+            locator = ref["pointer" if pointer else "field"]
+            label = f"{path} {'JSON Pointer' if pointer else 'JSON field'} {locator!r}"
+            if pointer:
+                require(isinstance(locator, str) and (locator == "" or locator.startswith("/"))
+                        and not re.search(r"~(?![01])", locator), f"Invalid JSON Pointer: {label}.")
+                keys = [token.replace("~1", "/").replace("~0", "~") for token in locator.split("/")[1:]]
+            else:
+                require(nonblank(locator), f"Expected a JSON field path: {label}.")
+                keys = locator.split(".")
+            try:
+                if path not in self.source_json:
+                    self.source_json[path] = self.builder.parse_json(self.read_source(path))
+                value = self.source_json[path]
+            except self.builder.BuilderError as exc:
+                raise AuditError(f"Could not read JSON at {label}: {exc}") from exc
+            for key in keys:
+                index = key.lstrip("0") or "0"
+                if isinstance(value, dict) and key in value:
                     value = value[key]
+                elif (isinstance(value, list) and key.isascii() and key.isdecimal() and
+                      len(index) <= len(str(len(value))) and (not pointer or key == index) and int(index) < len(value)):
+                    value = value[int(index)]
+                else:
+                    raise AuditError(f"Cited JSON field does not exist: {label} at {key!r}.")
         return path
+
+    def review_sections(self, screened, complete):
+        sections = {}
+        for section in array_value(self.review.get("sections", []), "reviewed sections"):
+            section = object_value(section, "reviewed section")
+            ref = section.get("source")
+            path = self.reference(ref)
+            require(path in screened and self.sources[path].get("canonical_path", path) == path
+                    and set(ref) <= {"path", "lines"},
+                    f"Section in {path} must cite a screened canonical file or line range.")
+            audience = section.get("audience")
+            require(audience in {"agent", "human", "ambiguous", "non_instruction"} and nonblank(section.get("reason")),
+                    f"Section in {path} needs an audience and evidence for that choice.")
+            if "no_claims" in section:
+                require(audience == "agent" and nonblank(section["no_claims"]),
+                        f"Only an agent-facing section may record why no claims were found: {path}.")
+            first, last = ref.get("lines", [1, len(self.lines(path))])
+            sections.setdefault(path, []).append((first, last, section))
+        for path, ranges in sections.items():
+            ranges.sort(key=lambda item: item[:2])
+            covered = 0
+            lines = self.lines(path)
+            for first, last, _ in ranges:
+                require(first > covered, f"Reviewed sections overlap in {path}.")
+                require(not complete or not any(line.strip() for line in lines[covered:first - 1]),
+                        f"Complete instruction review leaves unclassified lines in {path}.")
+                covered = last
+            require(not complete or not any(line.strip() for line in lines[covered:]),
+                    f"Complete instruction review leaves unclassified lines in {path}.")
+        if complete:
+            for path in sorted(screened):
+                row = self.sources[path]
+                require(not row.get("text_candidate") or row.get("canonical_path", path) != path or path in sections,
+                        f"Complete instruction review needs a section assessment for {path}.")
+        return sections
+
+    def claim_section(self, path, ref, sections):
+        lines = ref.get("lines")
+        for first, last, section in sections.get(path, ()):
+            if "lines" not in section["source"] or (lines and first <= lines[0] <= lines[1] <= last):
+                require(section["audience"] == "agent" and "no_claims" not in section,
+                        f"Claim in {path} must belong to a section with agent-facing claims.")
+                return path, first
+        raise AuditError(f"Claim in {path} must belong to a reviewed agent-facing section.")
 
     def validate_evidence(self):
         coverage = object_value(self.review.get("coverage"), "review coverage")
@@ -416,7 +668,8 @@ class ReportReview:
         require(all(isinstance(path, str) and path in self.sources for path in screened) and
                 len(screened) == len(set(screened)), "Screened paths must be unique inventory sources.")
         screened = set(screened)
-        required = {path for path, row in self.rows.items() if row.get("text_candidate")}
+        expected_sources = self.rows.keys() | self.scoped
+        required = {path for path in expected_sources if self.sources[path].get("text_candidate")}
         unresolved_binding = any(row["availability"] == "unavailable" for row in self.inventory["bindings"])
         for row in array_value(self.review.get("bindings"), "review bindings"):
             row = object_value(row, "review binding")
@@ -435,6 +688,8 @@ class ReportReview:
                 identity = source_row["sha256"]
                 alias = source_row.get("canonical_path", path)
                 canonical = source(alias) if alias != path else None
+                if self.section_review and row["role"] in {"governing", "registered", "adopted", "referenced"}:
+                    required.update(candidate for candidate in (path, alias) if self.sources[candidate].get("text_candidate"))
             exposure = row.get("exposure")
             require(exposure in {"discovered", "opened", "injected", "unknown"}, "Specify binding exposure status.")
             if exposure in {"opened", "injected"}:
@@ -448,8 +703,11 @@ class ReportReview:
                 and all(row["reason"] == DECLARED_EXCLUSION or row["git_status"] == "ignored"
                         for row in self.inventory["omissions"]),
                 "Active coverage gaps prevent a complete instruction review.")
+        sections = self.review_sections(screened, status == "complete") if self.section_review else {}
         claims = array_value(self.review.get("claims"), "claims")
         reviewed = set()
+        sections_with_claims = set()
+        markers = {}
         for row in claims:
             row = object_value(row, "claim")
             path = self.reference(row.get("source"), positioned=True)
@@ -467,7 +725,25 @@ class ReportReview:
                 self.reference(ref)
             require(disposition != "enforceable" or nonblank(evidence.get("acceptance")),
                     "An enforceable claim needs an acceptance check.")
+            if self.section_review:
+                sections_with_claims.add(self.claim_section(path, row["source"], sections))
+                if disposition == "judgment":
+                    require(nonblank(evidence.get("decision")) and nonblank(evidence.get("candidate")),
+                            f"Judgment in {path} needs the decision it affects and concise candidate wording.")
+                if disposition == "preserved":
+                    marker = evidence.get("marker")
+                    require(marker is not None and self.reference(marker, positioned=True) == path and "lines" in marker,
+                            f"Preserved claim in {path} needs a line citation to its preservation marker.")
+                    if path not in markers:
+                        markers[path] = set(marker_lines(self.lines(path)))
+                    start, end = marker["lines"]
+                    require(start == end and start in markers[path],
+                            f"Preserved claim in {path} must cite an active preservation marker, line {start}.")
             reviewed.add(path)
+        for path, ranges in sections.items():
+            for first, _, section in ranges:
+                require(section["audience"] != "agent" or "no_claims" in section or (path, first) in sections_with_claims,
+                        f"Agent-facing section in {path} at line {first} needs claims or a reason it has none.")
         git = self.inventory["git"]
         tracked = git["status"].replace("_", " ")
         if git["tracked_paths"] is not None:
@@ -479,7 +755,8 @@ class ReportReview:
 
     def evaluation_plan(self):
         evaluation = object_value(self.review.get("evaluation"), "evaluation")
-        require(self.inventory.get("evaluation_plan_version", 1) == 1, "Unsupported evaluation plan version.")
+        version = self.inventory.get("evaluation_plan_version", 1)
+        require(version in (1, EVALUATION_PLAN_VERSION), "Unsupported evaluation plan version.")
         # Earlier detached audits used an authored worksheet. Preserve their validation.
         if "evaluation_plan_version" not in self.inventory and "plan" not in evaluation:
             require(evaluation == {"status": "unrun", "scores": []},
@@ -497,10 +774,21 @@ class ReportReview:
             require(set(plan) == {"tasks", "blocked_reason"}, "An empty study needs a blocked reason.")
             body += ["## Blocked", "", plan_text(plan["blocked_reason"], "the blocked reason")]
         else:
-            body.extend(self.evaluation_tasks(plan, tasks))
+            body.extend(self.evaluation_tasks(plan, tasks, version))
         return "\n".join([*body, "", "## Scorecard", "", SCORECARD, ""])
 
-    def evaluation_tasks(self, plan, tasks):
+    def formatted_locator(self, ref):
+        path = self.reference(ref, positioned=True)
+        if "lines" in ref:
+            first, last = ref["lines"]
+            location = f"lines {first}–{last}"
+        elif "pointer" in ref:
+            location = f"JSON Pointer {ref['pointer']!r}"
+        else:
+            location = f"field {ref['field']}"
+        return plan_text(f"{path}, {location}", "the cited source")
+
+    def evaluation_tasks(self, plan, tasks, version):
         require(set(plan) == {"tasks", "minimum_gain", "leak_probes"} and 1 <= len(tasks) <= 2,
                 "Plan one or two tasks, a pruning threshold, and leakage probes.")
         gain = plan["minimum_gain"]
@@ -508,18 +796,25 @@ class ReportReview:
         probes = self.plan_checks(plan["leak_probes"], "leakage probes")
         body = ["## Tasks and scoring"]
         names = set()
+        routing = []
+        native_tasks = 0
         for task in tasks:
             task = object_value(task, "evaluation task")
-            require(set(task) == {"name", "source", "request", "rubric", "hard_gates"},
-                    "Each task needs a name, cited source, request, rubric, and hard gates.")
+            fields = {"name", "source", "request", "rubric", "hard_gates"}
+            require(set(task) == (fields if version == 1 else fields | {"native_routing"}),
+                    "Each task needs a name, cited source, request, rubric, hard gates"
+                    + ("." if version == 1 else ", and a native routing assessment."))
             name = plan_text(task["name"], "the task name")
             require(name not in names, "Evaluation task names must be distinct.")
             names.add(name)
-            path = self.reference(task["source"], positioned=True)
-            where = task["source"].get("lines") or task["source"]["field"]
-            location = f"lines {where[0]}–{where[-1]}" if isinstance(where, list) else f"field {where}"
-            location = plan_text(f"{path}, {location}", "the task source")
+            location = self.formatted_locator(task["source"])
             request = plan_text(task["request"], "the representative request")
+            if version != 1:
+                require(not SKILL_SELECTOR.search(task["request"]),
+                        f"Task {task['name']} needs a skill-neutral request for the no-skill condition.")
+                checks = self.routing_checks(task["native_routing"])
+                routing += [f"### {name}", "", *checks, ""]
+                native_tasks += "checks" in task["native_routing"]
             body += ["", f"### {name}", "", request, "", f"Based on {location}.", "",
                      "Rubric (10 points)", ""]
             criteria = array_value(task["rubric"], "rubric criteria")
@@ -535,6 +830,22 @@ class ReportReview:
             body += [f"- {points} points · {check}" for check, points in checks.items()]
             body += ["", "Hard gates", "", *self.plan_checks(task["hard_gates"], "hard gates")]
         count = len(CONDITIONS) * REPLICATES * len(tasks)
+        native = []
+        if version != 1:
+            native = [
+                "## Native routing comparison", "",
+                "Use a separate matched baseline and candidate with native skill discovery and the same neutral task, "
+                "host, fixtures and permissions. Do not supply the instruction text inline. Inline exposure measures answer quality only.",
+                "",
+                f"Plan {REPLICATES} fresh sessions per version for each applicable task, "
+                f"{2 * REPLICATES * native_tasks} native sessions total.",
+                "",
+                "First verify an allowed passage and a blocked alternate source in a setup check. Record the exact returned "
+                "passage and command order; for a conditional read, evidence must finish returning before the read starts. "
+                "Record startup injection, catalog availability and tool-returned text separately. Mark missing trace evidence "
+                "unknown. Score routing checks independently of blinded answer quality.",
+                "", *routing,
+            ]
         return [
             *body, "", "## Conditions and controls", "",
             *(f"- **{name}** · {description}" for name, description in CONDITIONS.items()),
@@ -551,6 +862,7 @@ class ReportReview:
             "artifacts. Keep the condition mapping private, remove identifying cues, and retain automated probes "
             "alongside blinded judgments.",
             "",
+            *native,
             "## Pruning decision", "",
             "Register the exact plan digest before collecting results. Choose the smallest treatment that clears all "
             f"hard gates. Retain a larger treatment only if it clears the same gates and improves the mean of task "
@@ -559,6 +871,35 @@ class ReportReview:
             "and unavailable sources. Verify replacement enforcement before pruning and use regressions for recurring "
             "checkable failures.",
         ]
+
+    def routing_checks(self, value):
+        value = object_value(value, "native routing")
+        if set(value) == {"not_applicable"}:
+            return ["Unavailable for this task. " + plan_text(value["not_applicable"], "the native routing limitation")]
+        require(set(value) == {"checks"}, "Specify native routing checks or a task-specific limitation.")
+        checks = array_value(value["checks"], "native routing checks")
+        require(checks, "Provide at least one native routing check.")
+        rendered = []
+        passages = set()
+        for check in checks:
+            check = object_value(check, "native routing check")
+            outcome = check.get("expect")
+            fields = {"passage", "expect"}
+            require(outcome in {"read", "unread", "read_after"}
+                    and set(check) == (fields | {"trigger"} if outcome == "read_after" else fields),
+                    "A native routing check needs a passage and read, unread, or read_after with trigger.")
+            passage = self.formatted_locator(check["passage"])
+            require(passage not in passages, f"Provide one routing expectation for {passage}.")
+            passages.add(passage)
+            if outcome == "read_after":
+                trigger = self.formatted_locator(check["trigger"])
+                require(trigger != passage, "A conditional read needs a distinct trigger citation.")
+                rendered.append(f"- Read {passage} after evidence from {trigger} has been returned.")
+            elif outcome == "read":
+                rendered.append(f"- Retrieve {passage}.")
+            else:
+                rendered.append(f"- Leave {passage} unread. Verify complete read receipts and record injection separately.")
+        return rendered
 
     @staticmethod
     def plan_checks(value, label):

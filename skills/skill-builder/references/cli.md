@@ -18,6 +18,8 @@ Run `python3 -I -B <skill-root>/scripts/skill_builder.py audit-agent-instruction
 
 `inventory.json` records current filesystem bytes, Git index coverage when available, local ignore classifications, and discovered bindings. Git uses only local index, ref and ignore reads with hooks, fsmonitor and system/global config disabled. Tracked coverage describes working-tree readability by index path; it does not compare bytes to the index or the reported HEAD. The filesystem fallback covers exports, absent Git or metadata that could not be read. The inventory marks ignored omissions separately from other gaps and keeps visible ignored paths eligible for bindings. Exit 1 provides an inventory with tracked or other unclassified/material gaps. Exit 2 identifies a blocked preparation. The [instruction audit](../commands/audit-agent-instructions.md) establishes audience and adopts governing or referenced text through explicit evidence.
 
+For one skill, `scoped_sources` records separately hashed repository-local ancestor rules, marketplace and plugin manifests, and matching paths in the registered copy. These probes use the remaining audit budget. Primary file and Git totals describe the selected subtree. Recorded governors are candidates until the review establishes authority. Host instructions, nonstandard paths and projection-only files may require further review.
+
 ## Instruction report validation
 
 In the detached workspace, write `review.json` with the inventory SHA-256 and the reviewed records. For example:
@@ -26,6 +28,10 @@ In the detached workspace, write `review.json` with the inventory SHA-256 and th
 {
   "inventory_sha256": "<sha256 of inventory.json>",
   "coverage": {"status": "partial", "screened": ["AGENTS.md", "checks.py"], "gaps": ["Section-level screening for other documents is pending."]},
+  "sections": [
+    {"source": {"path": "AGENTS.md", "lines": [1, 8]}, "audience": "agent", "reason": "This section directs AI agents performing an import."},
+    {"source": {"path": "checks.py"}, "audience": "non_instruction", "reason": "Executable validation owner."}
+  ],
   "bindings": [],
   "claims": [{
     "source": {"path": "AGENTS.md", "lines": [5, 5]},
@@ -45,7 +51,8 @@ In the detached workspace, write `review.json` with the inventory SHA-256 and th
           {"check": "Reject the record with the expected error", "points": 8},
           {"check": "Identify the responsible source line", "points": 2}
         ],
-        "hard_gates": ["The import leaves the fixture unchanged"]
+        "hard_gates": ["The import leaves the fixture unchanged"],
+        "native_routing": {"not_applicable": "This task exercises the import validator directly."}
       }],
       "minimum_gain": 2,
       "leak_probes": ["Check installed copies for alternate instructions before each session"]
@@ -54,9 +61,17 @@ In the detached workspace, write `review.json` with the inventory SHA-256 and th
 }
 ```
 
-Paths are repository-relative. Locators can use `lines` (inclusive, one-based) or `field` (dot-separated JSON keys and zero-based array offsets). A claim cites a locator and uses `restates`, `enforceable`, `judgment`, `preserved`, or `unresolved`. Mechanical claims cite their owner, and `enforceable` also includes `evidence.acceptance`. In skill scope, add governing or referenced files in `additional_sources` with `path`, `size_bytes`, `sha256`, and `reason` when they are outside the skill but inside the repository.
+Paths are repository-relative. Use one locator per citation. `lines` is an inclusive one-based range. `pointer` uses JSON Pointer syntax, for example `/extensions/com.openai/interface/defaultPrompt/0`. Escape `~` as `~0` and `/` inside a key as `~1`. Existing dot-separated `field` locators remain valid.
+
+Give each canonical section an audience and the evidence for it. Use `agent`, `human`, `ambiguous`, or `non_instruction`. Use the whole file when it has one audience, or nonoverlapping line ranges for mixed text. Every agent section needs claims or a specific `no_claims` reason. A complete review accounts for all nonblank lines in screened text. Use a partial review and record gaps when analysis is unfinished.
+
+Claim dispositions are `restates`, `enforceable`, `judgment`, `preserved`, and `unresolved`. Mechanical claims cite their owner, and `enforceable` includes `evidence.acceptance`. A judgment records `evidence.decision` and `evidence.candidate`. A preserved claim cites its active marker in `evidence.marker` using a single source line.
+
+In skill scope, add further repo-local files with `path`, `size_bytes`, `sha256`, and `reason` in `additional_sources`. Reuse files already listed in `scoped_sources`. Set `canonical_path` only when both files are verified byte-identical, and keep the alternate locator in the binding ledger.
 
 Add reviewed `bindings` with `registrar` and `source` locators, `role`, `reason`, and `exposure`. Roles include `governing`, `registered`, `adopted`, `referenced`, `background`, `runner`, `frozen_evidence`, and `unresolved`. Exposure is `discovered`, `opened`, `injected`, or `unknown`. An observed opening or injection requires `exposure_evidence` pointing to a detached evidence file. Include gaps for any binding whose authority or source is unresolved. Use `complete` with an empty `gaps` list only after screening all in-scope text and resolving material gaps.
+
+Use the same skill-neutral task request for all three evaluation conditions. For a native route, set `native_routing.checks` to passage locators and `expect` values of `read`, `unread`, or `read_after`. The last also cites a `trigger` locator. Use `native_routing.not_applicable` with a reason when the task has no route to exercise.
 
 If no representative task can be identified, use `"plan": {"tasks": [], "blocked_reason": "…"}`. Run `skill_builder.py validate-instruction-report --workspace <path> --coverage-only` to get the coverage line and generated `evaluation_plan`. Save that field verbatim as `EVALUATION-PLAN.md`. Add `--bindings` for the combined binding ledger. Link `EVIDENCE.md` and `EVALUATION-PLAN.md` from `REPORT.md`, and `inventory.json` and `review.json` from `EVIDENCE.md`. Use absolute repository paths with optional `:line` suffixes for source links. Run the validator again without `--coverage-only` before delivery. Task relevance, oracle quality, actual isolation, and exposure still require independent evidence.
 
