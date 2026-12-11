@@ -16,7 +16,32 @@ Use Python `-I -B` and the absolute script path resolved from the active skill. 
 
 Run `python3 -I -B <skill-root>/scripts/skill_builder.py audit-agent-instructions --target <directory>`. Add `--scope skill` or `--scope repository` when selecting between a skill and repository at the same location. For an unversioned skill inside a known checkout, use `--repository-root` to declare the boundary. The default report directory is private and lives in the user home. To choose a different location, pass `--output` with a new path outside the repository and an existing parent.
 
-The helper records current filesystem bytes and identifies decodable text candidates. Resolve audience and read governing rules and references during the [instruction audit](../commands/audit-agent-instructions.md). Exit 1 still provides a bounded inventory with omissions. Exit 2 identifies a blocked preparation.
+`inventory.json` records current filesystem bytes, Git index coverage when available, local ignore classifications, and discovered bindings. Git uses only local index, ref and ignore reads with hooks, fsmonitor and system/global config disabled. Tracked coverage describes working-tree readability by index path; it does not compare bytes to the index or the reported HEAD. The filesystem fallback covers exports, absent Git or metadata that could not be read. The inventory marks ignored omissions separately from other gaps and keeps visible ignored paths eligible for bindings. Exit 1 provides an inventory with tracked or other unclassified/material gaps. Exit 2 identifies a blocked preparation. The [instruction audit](../commands/audit-agent-instructions.md) establishes audience and adopts governing or referenced text through explicit evidence.
+
+## Instruction report validation
+
+In the detached workspace, write `review.json` with the inventory SHA-256 and the reviewed records. For example:
+
+```json
+{
+  "inventory_sha256": "<sha256 of inventory.json>",
+  "coverage": {"status": "partial", "screened": ["AGENTS.md", "checks.py"], "gaps": ["Section-level screening for other documents is pending."]},
+  "bindings": [],
+  "claims": [{
+    "source": {"path": "AGENTS.md", "lines": [5, 5]},
+    "claim": "The project rejects records with missing IDs.",
+    "disposition": "restates",
+    "evidence": {"reason": "The parser rejects missing IDs before creating a record.", "sources": [{"path": "checks.py", "lines": [9, 11]}]}
+  }],
+  "evaluation": {"status": "unrun", "scores": []}
+}
+```
+
+Paths are repository-relative. Locators can use `lines` (inclusive, one-based) or `field` (dot-separated JSON keys and zero-based array offsets). A claim cites a locator and uses `restates`, `enforceable`, `judgment`, `preserved`, or `unresolved`. Mechanical claims cite their owner, and `enforceable` also includes `evidence.acceptance`. In skill scope, add governing or referenced files in `additional_sources` with `path`, `size_bytes`, `sha256`, and `reason` when they are outside the skill but inside the repository.
+
+Add reviewed `bindings` with `registrar` and `source` locators, `role`, `reason`, and `exposure`. Roles include `governing`, `registered`, `adopted`, `referenced`, `background`, `runner`, `frozen_evidence`, and `unresolved`. Exposure is `discovered`, `opened`, `injected`, or `unknown`. An observed opening or injection requires `exposure_evidence` pointing to a detached evidence file. Include gaps for any binding whose authority or source is unresolved. Use `complete` with an empty `gaps` list only after screening all in-scope text and resolving material gaps.
+
+Run `skill_builder.py validate-instruction-report --workspace <path> --coverage-only` to verify the review and get the coverage line, study status, and scorecard for the Markdown. Add `--bindings` to include the combined discovered and reviewed ledger in the result. Keep the unrun scorecard under the final `## Scorecard` heading. Use inline links from `REPORT.md` to `EVIDENCE.md` and `EVALUATION-PLAN.md`, and from `EVIDENCE.md` to `inventory.json` and `review.json`. For source links, use absolute repository paths with an optional `:line` suffix. Run the validator again without `--coverage-only` before delivery. Passing validates artifact structure, local links and cited bytes; the audit still owns the semantic reasoning and scope of exposure evidence.
 
 ## Knowledge-base commands
 

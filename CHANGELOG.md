@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 — 2026-12-10
+
+- Separated Git-tracked coverage from filesystem omissions in the read-only instruction audit.
+- Traced registered skill copies and frozen prompts so the audit counts identical instruction text once and identifies alternate sources an evaluation can expose.
+- Added validation for the detached report, its source and claim evidence, and its unrun evaluation plan.
+
 ## 1.1.0 — 2026-12-10
 
 - Added Audit Agent Instructions as a separately selectable Codex skill and as part of the general audit.

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -47,6 +48,40 @@ class InstructionAuditTests(unittest.TestCase):
                                 cwd=self.repo, capture_output=True, timeout=30)
         return result, output
 
+    def git(self, *args):
+        if not shutil.which("git"):
+            self.skipTest("Git is unavailable")
+        result = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(self.repo), *args],
+                                capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def validate(self, workspace, *flags):
+        return subprocess.run([sys.executable, "-I", "-B", "-S", str(SCRIPT), "validate-instruction-report",
+                               "--workspace", str(workspace), *flags], capture_output=True, timeout=30)
+
+    def add_review(self, workspace, **overrides):
+        raw = (workspace / "inventory.json").read_bytes()
+        rows = json.loads(raw)["files"]
+        reference = {"path": "AGENTS.md", "lines": [2, 2]}
+        review = {"inventory_sha256": hashlib.sha256(raw).hexdigest(),
+                  "coverage": {"status": "complete", "screened": [row["repo_path"] for row in rows], "gaps": []},
+                  "bindings": [], "claims": [{"source": reference, "claim": "Use UTF-8.", "disposition": "judgment",
+                                              "evidence": {"reason": "The preferred encoding is explicit.", "sources": []}}],
+                  "evaluation": {"status": "unrun", "scores": []}}
+        review.update(overrides)
+        (workspace / "review.json").write_text(json.dumps(review))
+        return review
+
+    def add_report(self, workspace):
+        draft = self.validate(workspace, "--coverage-only")
+        self.assertEqual(draft.returncode, 0, draft.stdout + draft.stderr)
+        content = json.loads(draft.stdout)
+        (workspace / "REPORT.md").write_text("# Report\n\n" + content["coverage_line"] +
+                                             "\n\n[Evidence](EVIDENCE.md) · [Study](EVALUATION-PLAN.md)\n")
+        (workspace / "EVIDENCE.md").write_text("# Evidence\n\n[Inventory](inventory.json) · [Review](review.json)\n")
+        (workspace / "EVALUATION-PLAN.md").write_text("# Evaluation\n\n" + content["study_status_line"] +
+                                                      "\n\n## Scorecard\n\n" + content["scorecard"] + "\n")
+
     def test_repository_without_a_skill_gets_byte_inventory_and_never_runs_target(self):
         (self.repo / "conventions").write_bytes("rules for AI agents\n".encode("utf-16"))
         (self.repo / "artifact.bin").write_bytes(b"\x00\xff\x01")
@@ -56,12 +91,188 @@ class InstructionAuditTests(unittest.TestCase):
         data = json.loads((output / "inventory.json").read_bytes())
         self.assertEqual(data["scope"], "repository")
         self.assertEqual(data["audience_review"], "not_run")
+        self.assertEqual(data["git"]["status"], "unavailable")
         rows = {row["path"]: row for row in data["files"]}
         self.assertEqual(rows["AGENTS.md"]["size_bytes"], (self.repo / "AGENTS.md").stat().st_size)
         self.assertTrue(rows["conventions"]["text_candidate"])
         self.assertFalse(rows["artifact.bin"]["text_candidate"])
         self.assertEqual(before, snapshot(self.repo))
         self.assertFalse(self.marker.exists())
+
+    def test_auditing_the_checkout_containing_the_helper_writes_no_bytecode(self):
+        runtime = self.repo / "auditor/scripts"
+        runtime.mkdir(parents=True)
+        for name in ("skill_builder.py", "instruction_audit.py"):
+            shutil.copyfile(SCRIPT.with_name(name), runtime / name)
+        before = snapshot(self.repo)
+        result = subprocess.run([sys.executable, "-I", "-S", str(runtime / SCRIPT.name), "audit-agent-instructions",
+                                 "--target", str(self.repo), "--output", str(self.root / "detached")],
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(before, snapshot(self.repo))
+
+    def test_git_coverage_distinguishes_ignored_symlink_from_missing_tracked_source(self):
+        self.git("init", "-q")
+        (self.repo / ".gitignore").write_text(".local\n")
+        # Keep the checkout-local exclusion real, and make Git ignore policy explicit in the fixture.
+        (self.repo / ".local").symlink_to(self.root / "outside.md")
+        (self.root / "outside.md").write_text("Outside scope.")
+        (self.repo / "fsmonitor.sh").write_text(f'#!/bin/sh\ntouch "{self.marker}"\n')
+        (self.repo / "fsmonitor.sh").chmod(0o755)
+        self.git("config", "core.fsmonitor", str(self.repo / "fsmonitor.sh"))
+        self.git("add", "--force", "AGENTS.md", ".gitignore")
+        before = snapshot(self.repo)
+        result, output = self.inventory(self.repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads((output / "inventory.json").read_bytes())
+        self.assertEqual(data["coverage"], "incomplete")
+        self.assertEqual(data["git"]["status"], "complete")
+        self.assertEqual(data["git"]["hashed_tracked_paths"], 2)
+        local = next(row for row in data["files"] if row["path"] == ".local")
+        self.assertEqual((local["git_status"], local["status"]), ("ignored", "not_followed"))
+        self.assertNotIn("sha256", local)
+        self.assertEqual(before, snapshot(self.repo))
+        self.assertFalse(self.marker.exists())
+
+        (self.repo / "AGENTS.md").unlink()
+        result, output = self.inventory(self.repo, label="missing")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        data = json.loads((output / "inventory.json").read_bytes())
+        self.assertEqual(data["git"]["status"], "incomplete")
+        self.assertEqual(data["git"]["gaps"], [{"path": "AGENTS.md", "reason": "not_indexed_from_filesystem"}])
+
+    def test_marketplace_projection_and_frozen_copy_keep_distinct_bindings(self):
+        self.git("init", "-q")
+        (self.repo / ".gitignore").write_text("dist/\n")
+        files = {"skills/example/SKILL.md": "# Agent-only instructions\n",
+                 "dist/stage/skills/example/SKILL.md": "# Agent-only instructions\n",
+                 ".agents/plugins/marketplace.json": json.dumps({"plugins": [{"source": {"source": "local", "path": "./dist/stage"}}]}),
+                 "trials/frozen.json": json.dumps({"kind": "evaluation-snapshot", "skill": {"text": "# Agent-only instructions\n"}}),
+                 "adopted.md": "# Release instructions\n",
+                 "handbook.md": "# Human reference guide\n"}
+        for path, content in files.items():
+            member = self.repo / path
+            member.parent.mkdir(parents=True, exist_ok=True)
+            member.write_text(content)
+        result, output = self.inventory(self.repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads((output / "inventory.json").read_bytes())
+        binding = next(row for row in data["bindings"] if row["role"] == "registered_skill")
+        self.assertEqual(binding["canonical"]["path"], "skills/example/SKILL.md")
+        self.assertEqual(binding["source"]["path"], "dist/stage/skills/example/SKILL.md")
+        self.assertTrue(binding["same_bytes"])
+        self.assertEqual(binding["exposure"], "discovered")
+        rows = {row["repo_path"]: row for row in data["files"]}
+        self.assertEqual(rows[binding["source"]["path"]]["git_status"], "ignored")
+        self.assertNotIn("canonical_path", rows["handbook.md"])
+        frozen = next(row for row in data["bindings"] if row["role"] == "frozen_evidence")
+        self.assertEqual(frozen["source"]["field"], "skill.text")
+        self.assertEqual(frozen["sha256"], binding["sha256"])
+        self.assertEqual(frozen["exposure_risk"], "alternate_retrieval")
+        self.add_review(output, bindings=[
+            {"registrar": {"path": "AGENTS.md", "lines": [2, 2]}, "source": {"path": path}, "role": role,
+             "reason": "Fixture documents have distinct intended uses.", "exposure": "unknown"}
+            for path, role in (("adopted.md", "adopted"), ("handbook.md", "background"))
+        ])
+        checked = self.validate(output, "--coverage-only", "--bindings")
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        reviewed = {row["source"]["path"]: row for row in json.loads(checked.stdout)["bindings"]}
+        self.assertEqual(reviewed["adopted.md"]["role"], "adopted")
+        self.assertEqual(reviewed["handbook.md"]["role"], "background")
+        self.assertEqual(reviewed["adopted.md"]["sha256"], rows["adopted.md"]["sha256"])
+
+        (self.repo / binding["source"]["path"]).write_text("# Changed staged instructions\n")
+        result, output = self.inventory(self.repo, label="divergent")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads((output / "inventory.json").read_bytes())
+        divergent = next(row for row in data["bindings"] if row["role"] == "registered_skill")
+        self.assertEqual(divergent["projection_of"], "skills/example/SKILL.md")
+        self.assertEqual(divergent["canonical"], divergent["source"])
+        self.assertFalse(divergent["same_bytes"])
+
+    def test_validated_report_allows_an_ignored_omission_and_rejects_missing_evidence(self):
+        self.git("init", "-q")
+        (self.repo / ".gitignore").write_text(".local\n")
+        (self.repo / ".local").symlink_to(self.root / "outside")
+        self.git("add", "--force", "AGENTS.md", ".gitignore")
+        result, output = self.inventory(self.repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.add_review(output)
+        self.add_report(output)
+        before = snapshot(self.repo)
+        report = self.validate(output)
+        self.assertEqual(report.returncode, 0, report.stdout + report.stderr)
+        self.assertIn(b"Tracked coverage is complete (2/2). Filesystem coverage is incomplete.", report.stdout)
+        self.assertEqual(json.loads(report.stdout)["study_status"], "unrun")
+        evidence = output / "EVIDENCE.md"
+        original = evidence.read_text()
+        evidence.write_text(original + "\n[Broken supporting detail](missing.md)\n")
+        failure = self.validate(output)
+        self.assertEqual(failure.returncode, 2)
+        self.assertIn(b"Missing required report artifact missing.md", failure.stdout)
+        evidence.unlink()
+        failure = self.validate(output)
+        self.assertEqual(failure.returncode, 2)
+        self.assertIn(b"Missing required report artifact EVIDENCE.md", failure.stdout)
+        self.assertEqual(before, snapshot(self.repo))
+
+    def test_report_rejects_uncited_claims_coverage_drift_and_unverified_scores(self):
+        result, output = self.inventory(self.repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        valid = self.add_review(output)
+        self.add_report(output)
+        for change, error in [
+            ({"claims": [{"claim": "Missing source.", "disposition": "judgment"}]}, b"source reference"),
+            ({"coverage": {"status": "complete", "screened": [], "gaps": []}}, b"Active coverage gaps"),
+            ({"evaluation": {"status": "unrun", "scores": [10]}}, b"unrun study with no scores"),
+            ({"bindings": [{"registrar": {"path": "AGENTS.md"}, "source": {"path": "AGENTS.md"},
+                            "role": "governing", "reason": "Fixture root guidance.", "exposure": "injected"}]},
+             b"Observed exposure requires a detached evidence file"),
+        ]:
+            with self.subTest(change=change):
+                self.add_review(output, **change)
+                report = self.validate(output)
+                self.assertEqual(report.returncode, 2)
+                self.assertIn(error, report.stdout)
+        self.add_review(output, **valid)
+        plan = output / "EVALUATION-PLAN.md"
+        plan.write_text(plan.read_text().replace("| Full | Unrun |", "| Full | 10/10 |"))
+        report = self.validate(output)
+        self.assertEqual(report.returncode, 2)
+        self.assertIn(b"unrun scorecard", report.stdout)
+        inventory = output / "inventory.json"
+        altered = json.loads(inventory.read_bytes())
+        altered["bytes_hashed"] += 1
+        inventory.write_text(json.dumps(altered))
+        self.add_review(output)
+        report = self.validate(output)
+        self.assertEqual(report.returncode, 2)
+        self.assertIn(b"Inventory file counts or hashed byte totals do not agree", report.stdout)
+
+    def test_skill_scope_can_cite_governing_bytes_without_screening_a_sibling_skill(self):
+        self.git("init", "-q")
+        target = self.repo / "skills/one"
+        sibling = self.repo / "skills/two"
+        for directory in (target, sibling):
+            directory.mkdir(parents=True)
+            (directory / "SKILL.md").write_text("Use the ancestor rules.\n")
+        self.git("add", "--force", "AGENTS.md", "skills")
+        result, output = self.inventory(target)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads((output / "inventory.json").read_bytes())
+        self.assertEqual(data["git"]["tracked_paths"], 1)
+        self.assertEqual([row["repo_path"] for row in data["files"]], ["skills/one/SKILL.md"])
+        governing = (self.repo / "AGENTS.md").read_bytes()
+        self.add_review(output, additional_sources=[{"path": "AGENTS.md", "size_bytes": len(governing),
+                                                    "sha256": hashlib.sha256(governing).hexdigest(),
+                                                    "reason": "Governs the selected skill directory."}],
+                        coverage={"status": "complete", "screened": ["AGENTS.md", "skills/one/SKILL.md"], "gaps": []})
+        self.add_report(output)
+        self.assertEqual(self.validate(output).returncode, 0)
+        (self.repo / "AGENTS.md").write_text("An unrelated edit after the audit.\n")
+        invalid = self.validate(output)
+        self.assertEqual(invalid.returncode, 2)
+        self.assertIn(b"Referenced source changed", invalid.stdout)
 
     def test_skill_inventory_covers_only_selected_subtree_and_identifies_ancestors(self):
         skills = self.repo / "skills"
@@ -117,7 +328,7 @@ class InstructionAuditTests(unittest.TestCase):
         for root, payload in ((portable, runtime), (plugin_root, plugin)):
             # Stage only text and the helper. The inventory is independent of the knowledge ZIP.
             for name, data in payload.items():
-                if name.endswith((".md", "skill_builder.py")):
+                if name.endswith((".md", "skill_builder.py", "instruction_audit.py")):
                     dest = root / name
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(data)

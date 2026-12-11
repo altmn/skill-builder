@@ -16,6 +16,9 @@
       "enum": [
         "scaffold_created",
         "static_preparation_completed",
+        "instruction_inventory_prepared",
+        "review_validated",
+        "report_validated",
         "selected",
         "listed",
         "read",
@@ -88,6 +91,11 @@
         "complete_within_declared_exclusions"
       ]
     },
+    "tracked_coverage": {
+      "enum": ["complete", "incomplete", "unavailable", "not_applicable"]
+    },
+    "coverage_line": {"type": "string", "minLength": 1},
+    "study_status": {"const": "unrun"},
     "semantic_implementation": {
       "const": "not_run"
     },
@@ -161,6 +169,18 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"outcome": {"const": "instruction_inventory_prepared"}}},
+      "then": {"required": ["output", "scope", "inventory", "coverage", "tracked_coverage", "audience_review", "target_code_executed"]}
+    },
+    {
+      "if": {"properties": {"outcome": {"const": "review_validated"}}},
+      "then": {"required": ["coverage_line", "study_status_line", "scorecard"]}
+    },
+    {
+      "if": {"properties": {"outcome": {"const": "report_validated"}}},
+      "then": {"required": ["coverage_line", "study_status"]}
+    },
     {
       "if": {"properties": {"outcome": {"const": "read"}}},
       "then": {"required": ["path", "sha256", "archive_sha256", "total_bytes", "offset", "returned_bytes", "text", "next_offset", "complete"]}
