@@ -6,9 +6,9 @@ Read the [Prose Policy for Agent-Facing Instructions](../references/prose-policy
 
 Use the requested repository or skill directory. For a repository, examine candidate files throughout the selected tree. For one skill, restrict review to the skill, its referenced instructions, and the rules that govern it. Trace the host's applicable ancestor and scoped rules, including rules bound by path or glob and explicitly linked or registered instruction resources. Identify the source for each binding. Inspect only the relevant parts of shared configuration and references. List broken, unreadable, or out-of-scope resources with the effect on coverage.
 
-Use the instruction workspace returned by general audit or prepare one with the [inventory command](../references/cli.md#instruction-inventory). Review filesystem omissions, tracked coverage, and candidate screening separately. Ignored paths can still be bound by a marketplace or rule. For each binding, cite the registrar, source lines or field, and purpose. Distinguish instructions adopted by authority from background reading, current runner inputs, and frozen evidence. Use one claim ledger for a verified byte-identical projection and retain both paths. Review divergent bytes separately. Record what each unresolved binding prevents you from concluding. Discovered files and loaded model context require different evidence.
+Use the instruction workspace returned by general audit or prepare one with the [inventory command](../references/cli.md#instruction-inventory). Review omissions, tracked coverage, and scoped sources separately. Reconcile discovered bindings with their actual authority. Distinguish adopted instructions, background reading, current runner inputs, and frozen evidence. Review divergent copies separately and record the conclusions blocked by unresolved bindings.
 
-Screen the inventory and add relevant governing or referenced files beyond the skill subtree. Record each reviewed file's byte size, intended audience, evidence and depth. State the snapshot, paths and bytes, screening and claim coverage, and material exclusions. Source bytes measure file size. An evaluation is needed to measure exposure and impact.
+Screen the inventory and add governing or referenced files the inventory missed. State the snapshot, paths and bytes, screening and claim coverage, and material exclusions. Measure exposure and impact through evaluation.
 
 ## Apply the policy to claims
 
@@ -26,7 +26,7 @@ Record protected claims as preserved, with the marker location. Record missing e
 
 ## Prepare a blinded evaluation
 
-Choose representative repository tasks with independent scoring and checks. Cite their provenance. Use the binding ledger to design leak probes for realistic alternate instruction sources, including inputs needed for the build. Explain any obstacle to a valid comparison. Group comparisons do not identify what an individual file contributes.
+Choose representative repository tasks with independently scored outcomes. Use the binding ledger to design leak probes for alternate instruction sources, including required build inputs. For conditional routing, choose cases where the route is needed and cases where it should stay dormant. Use a matched comparison when the decision concerns a particular passage or file.
 
 ## Deliver the report
 
