@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2 — 2026-12-11
+
+- Recognized Codex marketplace entries registered at the repository root.
+- Shared one read-only inventory between general audit and the instruction audit while retaining the format-check mutation check.
+- Generated the blinded evaluation draft from structured review data and kept earlier reports verifiable.
+- Shortened startup instructions where CI already enforces the workflow-impact record.
+
 ## 1.1.1 — 2026-12-10
 
 - Separated Git-tracked coverage from filesystem omissions in the read-only instruction audit.

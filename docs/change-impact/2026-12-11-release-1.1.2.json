@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0.0",
+  "summary": "Synchronize the 1.1.2 release metadata and downloads for the merged instruction audit improvements.",
+  "reviewed_paths": [
+    "CHANGELOG.md",
+    "README.md",
+    "VERSION",
+    "docs/releases/1.1.2.md",
+    "plugin.json",
+    "skills/skill-builder/VERSION",
+    "skills/skill-builder/references/release-status.md",
+    "skills/skill-builder/scripts/skill_builder.py"
+  ],
+  "workflows": {
+    "create": {
+      "decision": "no_change_needed",
+      "reason": "The version update changes package identity for created subject receipts. The create procedure and evaluator remain at the reviewed behavior.",
+      "owners": ["skills/skill-builder/commands/skill-builder-create.md"],
+      "verification": {
+        "status": "passed",
+        "reason": "Project validation and the full pinned suite verify synchronized versions and the creation of a separate subject with evaluation support.",
+        "commands": [
+          "python3.12 -I -B tools/check_project.py --require-validators",
+          "python3.12 -I -B -m unittest discover -s tests -v"
+        ],
+        "evidence": ["tests/test_release.py", "tests/test_target_workflows.py"]
+      }
+    },
+    "audit": {
+      "decision": "no_change_needed",
+      "reason": "The release packages the shared inventory, root marketplace fix, and generated plan from the merged instruction audit change. Here the audit behavior remains the verified merged behavior.",
+      "owners": ["skills/skill-builder/commands/audit-agent-instructions.md"],
+      "verification": {
+        "status": "passed",
+        "reason": "The project checks and pinned suite verify package routing, one general-audit inventory, marketplace registration, generated report validation, and continued support for earlier reports.",
+        "commands": [
+          "python3.12 -I -B tools/check_project.py --require-validators",
+          "python3.12 -I -B -m unittest discover -s tests -v"
+        ],
+        "evidence": ["tests/test_instruction_audit.py", "tests/test_skill_builder.py", "tests/test_plugin.py"]
+      }
+    }
+  }
+}

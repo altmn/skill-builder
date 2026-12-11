@@ -31,7 +31,7 @@ from typing import Any, Callable
 import uuid
 import zipfile
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 REFERENCE_ROOT = SKILL_ROOT / "references"
 EXPECTED_ARCHIVE_SHA256 = "9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc687ddaabb204"
