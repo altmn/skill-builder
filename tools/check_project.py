@@ -119,6 +119,11 @@ def check(require_validators: bool = False) -> dict:
     record("entrypoint_not_placeholder", "TODO" not in entry and len(entry.splitlines()) < 500,
            {"lines": len(entry.splitlines()), "bytes": len(entry.encode())})
     record("single_discoverable_runtime_entry", [p.relative_to(SKILL).as_posix() for p in SKILL.rglob("SKILL.md")] == ["SKILL.md"])
+    policy = (SKILL / "references/prose-policy.md").read_bytes()
+    heading = b"# Prose Policy for Agent-Facing Instructions\n"
+    root_policy = (ROOT / "AGENTS.md").read_bytes().partition(heading)
+    section = re.split(rb"^# ", root_policy[2], maxsplit=1, flags=re.MULTILINE)[0]
+    record("bundled_prose_policy_matches_agents", bool(root_policy[1]) and (heading + section).rstrip() == policy.rstrip())
 
     missing_links = []
     # The package contract above already checks runtime destinations and routes.
@@ -157,6 +162,11 @@ def check(require_validators: bool = False) -> dict:
             errors.append("original_portable_validator unavailable")
     else:
         record("original_portable_validator", structural["outcome"] == "passed", structural)
+    adapter = (ROOT / release.INSTRUCTION_AUDIT_ENTRY).parent
+    adapter_check = helper.format_checks(kb, adapter, {"files": [{"path": "SKILL.md", "kind": "regular_file", "status": "hashed"}]})
+    checks.append({"name": "instruction_audit_entrypoint", "outcome": adapter_check["outcome"], "detail": adapter_check})
+    if adapter_check["outcome"] == "failed" or require_validators and adapter_check["outcome"] == "blocked":
+        errors.append("instruction_audit_entrypoint")
     if require_validators:
         try:
             import jsonschema  # noqa: F401 -- required capability, never installed here

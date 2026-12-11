@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0 — 2026-12-10
+
+- Added Audit Agent Instructions as a separately selectable Codex skill and as part of the general audit.
+- Applied the Prose Policy to a repository or a single skill and its governing instructions. The target stays read-only.
+- Added a concise report outside the repository, with linked inventory, claim findings, and a plan for a blinded evaluation before pruning.
+
 ## 1.0.2 — 2026-12-10
 
 - Shortened the Create, Audit and Explain instructions and kept the complete knowledge base available when needed.

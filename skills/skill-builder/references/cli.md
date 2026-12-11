@@ -12,6 +12,12 @@ Use Python `-I -B` and the absolute script path resolved from the active skill. 
 
 `skill_builder.py skill-builder-audit` inventories an explicit target and prepares a separate review workspace. Read omissions and check scope before making coverage claims. The byte budget covers inventory with a separate verification reread. The [audit procedure](../commands/skill-builder-audit.md) covers semantic review and claim verification.
 
+## Instruction inventory
+
+Run `python3 -I -B <skill-root>/scripts/skill_builder.py audit-agent-instructions --target <directory>`. Add `--scope skill` or `--scope repository` when selecting between a skill and repository at the same location. For an unversioned skill inside a known checkout, use `--repository-root` to declare the boundary. The default report directory is private and lives in the user home. To choose a different location, pass `--output` with a new path outside the repository and an existing parent.
+
+The helper records current filesystem bytes and identifies decodable text candidates. Resolve audience and read governing rules and references during the [instruction audit](../commands/audit-agent-instructions.md). Exit 1 still provides a bounded inventory with omissions. Exit 2 identifies a blocked preparation.
+
 ## Knowledge-base commands
 
 Use `kb list` or `kb search` to locate documents. Use `kb read PATH` for exact bytes. For a bounded read, keep the first page's SHA-256 and resume at each returned offset. A preview, omission, or truncated response does not establish full coverage.

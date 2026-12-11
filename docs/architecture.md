@@ -10,6 +10,8 @@ The supplied knowledge archive owns the canonical source. Keeping it closed prev
 
 [The release builder](../tools/build_release.py) defines source, standalone, and plugin payloads. The [runtime entry point](../skills/skill-builder/SKILL.md), command routes and support resources travel together. Maintenance tests, evaluation cases, and historical evidence belong to the source distribution. The [effects and threat model](effects-and-threat-model.md) explains the boundaries a package check cannot verify.
 
+The Codex plugin also ships an [Audit Agent Instructions entry](../skills/audit-agent-instructions/SKILL.md). It delegates to the same [read-only instruction audit](../skills/skill-builder/commands/audit-agent-instructions.md) that the general audit uses in both packages.
+
 ## Evidence identity
 
 The original archive identifies source knowledge. The runtime manifest identifies the candidate under review. A host receipt identifies the artifact actually selected, when observable. Use the identity that corresponds to each claim and keep archive checksums outside the artifacts they identify.

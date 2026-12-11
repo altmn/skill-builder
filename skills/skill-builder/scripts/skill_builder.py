@@ -27,9 +27,10 @@ import sys
 import tempfile
 import types
 from typing import Any
+import uuid
 import zipfile
 
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 REFERENCE_ROOT = SKILL_ROOT / "references"
 EXPECTED_ARCHIVE_SHA256 = "9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc687ddaabb204"
@@ -46,6 +47,10 @@ PROFILES = ("instruction", "resource_assisted", "suite_runtime")
 MODIFIERS = ("network", "publication", "persistent_state", "authenticated_browser", "installer")
 NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z", re.ASCII)
 EXCLUDED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"}
+AUDIT_LIMITS = {
+    "max_files": 10000, "max_entries": 50000,
+    "max_file_bytes": 16 * 1024 * 1024, "max_total_bytes": 128 * 1024 * 1024,
+}
 
 
 class BuilderError(ValueError):
@@ -490,7 +495,7 @@ def create_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
 
 
 def inspect_tree(root: Path, max_files: int, max_file_bytes: int, max_total_bytes: int,
-                 max_entries: int = 50000) -> dict[str, Any]:
+                 max_entries: int = 50000, *, classify_text: bool = False) -> dict[str, Any]:
     files: list[dict[str, Any]] = []
     omissions: list[dict[str, Any]] = []
     total = 0
@@ -558,6 +563,8 @@ def inspect_tree(root: Path, max_files: int, max_file_bytes: int, max_total_byte
                         data = bounded_read(path, min(max_file_bytes, max_total_bytes - total))
                         total += len(data)
                         row.update(status="hashed", sha256=sha256(data))
+                        if classify_text:
+                            row["text_candidate"] = text_candidate(data)
                     files.append(row)
                 else:
                     files.append({"path": relative, "kind": "special_file", "status": "not_read", "review_depth": "metadata_only"})
@@ -601,11 +608,15 @@ def format_checks(kb: KnowledgeBase, target: Path, inventory: dict[str, Any]) ->
             "skills": reports, "not_checked": module.NOT_CHECKED}
 
 
-def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
-    target_input = Path(args.target).expanduser().absolute()
+def audit_target(value: str) -> Path:
+    target_input = Path(value).expanduser().absolute()
     if target_input.is_symlink() or not target_input.is_dir():
         raise BuilderError("Audit target must be an explicit existing nonsymlink directory.")
-    target = target_input.resolve(strict=True)
+    return target_input.resolve(strict=True)
+
+
+def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
+    target = audit_target(args.target)
     destination = checked_destination(args.output, target)
     selection = select_profile(kb, args.profile, args.modifier, load_overrides(args.overrides))
     inventory = inspect_tree(target, args.max_files, args.max_file_bytes, args.max_total_bytes, args.max_entries)
@@ -649,6 +660,53 @@ def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
     if changed or checks["outcome"] == "failed" or inventory["coverage"] == "incomplete":
         return EXIT_FAILED
     return EXIT_COMPLETED
+
+
+def text_candidate(data: bytes) -> bool:
+    encodings = ((b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"),
+                 (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16"))
+    encoding = next((name for marker, name in encodings if data.startswith(marker)), "utf-8-sig")
+    try:
+        return "\0" not in data.decode(encoding)
+    except UnicodeError:
+        return False
+
+
+def instruction_audit_inventory(args: argparse.Namespace) -> int:
+    target = audit_target(args.target)
+    locations = (target, *target.parents)
+    # Git worktrees and submodules use a .git file. Marker lookup does not run Git.
+    git_roots = [directory for directory in locations
+                 if (directory / ".git").is_symlink() or (directory / ".git").exists()]
+    git_root = next(iter(git_roots), None)
+    repository = audit_target(args.repository_root) if args.repository_root else git_root or target
+    if repository not in locations:
+        raise BuilderError("The repository root must contain the audit target.")
+    if git_root is not None and not git_root.is_relative_to(repository):
+        raise BuilderError("The repository root must include the containing Git checkout.")
+    if args.scope == "auto":
+        entry = target / "SKILL.md"
+        selects_repository = target == repository and (git_root is not None or args.repository_root)
+        scope = "skill" if not selects_repository and not entry.is_symlink() and entry.is_file() else "repository"
+    else:
+        scope = args.scope
+    if scope == "repository" and target != repository:
+        raise BuilderError("For repository scope select the repository root, or use --scope skill for one skill.")
+
+    # A report in an enclosing checkout would still modify source-controlled space.
+    boundary = max([repository, *git_roots], key=lambda path: locations.index(path))
+    requested_output = args.output or str(Path.home().resolve() / f"skill-builder-instruction-audit-{uuid.uuid4().hex}")
+    destination = checked_destination(requested_output, boundary)
+    inventory = inspect_tree(target, **{key: getattr(args, key) for key in AUDIT_LIMITS}, classify_text=True)
+    ancestors = locations[1:locations.index(repository) + 1] if scope == "skill" else ()
+    inventory.update(scope=scope, repository_root=str(repository),
+                     governing_directories=[str(p) for p in reversed(ancestors)], audience_review="not_run")
+    with NewTree(destination) as output:
+        output.write("inventory.json", json_bytes(inventory))
+    emit({"outcome": "instruction_inventory_prepared", "output": str(destination),
+          "scope": scope, "inventory": "inventory.json", "coverage": inventory["coverage"],
+          "audience_review": inventory["audience_review"], "target_code_executed": False})
+    return EXIT_FAILED if inventory["coverage"] == "incomplete" else EXIT_COMPLETED
 
 
 def read_page(kb: KnowledgeBase, path: str, offset: int, limit: int,
@@ -792,12 +850,26 @@ def parser() -> argparse.ArgumentParser:
                                 epilog=exit_help, formatter_class=argparse.RawDescriptionHelpFormatter)
     audit.add_argument("--target", required=True, help="Existing nonsymlink directory; candidate code is never executed.")
     audit.add_argument("--output", required=True, help="New directory outside the target and installed skill roots.")
-    audit.add_argument("--max-files", type=positive, default=10000, help="Maximum recorded files and special entries (default: %(default)s).")
-    audit.add_argument("--max-entries", type=positive, default=50000,
+    def inventory_limits(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--max-files", type=positive, default=AUDIT_LIMITS["max_files"],
+                       help="Maximum recorded files and special entries (default: %(default)s).")
+        p.add_argument("--max-entries", type=positive, default=AUDIT_LIMITS["max_entries"],
                        help=f"Maximum directory entries inspected (default: %(default)s). Depth is capped at {MAX_AUDIT_DEPTH}.")
-    audit.add_argument("--max-file-bytes", type=positive, default=16 * 1024 * 1024, help="Maximum bytes hashed per file (default: %(default)s).")
-    audit.add_argument("--max-total-bytes", type=positive, default=128 * 1024 * 1024, help="Maximum bytes hashed in the inventory (default: %(default)s).")
+        p.add_argument("--max-file-bytes", type=positive, default=AUDIT_LIMITS["max_file_bytes"],
+                       help="Maximum bytes hashed per file (default: %(default)s).")
+        p.add_argument("--max-total-bytes", type=positive, default=AUDIT_LIMITS["max_total_bytes"],
+                       help="Maximum bytes hashed in the inventory (default: %(default)s).")
+    inventory_limits(audit)
     scope(audit)
+    instruction_audit = commands.add_parser("audit-agent-instructions",
+                                            help="Prepare a detached inventory for a read-only agent instruction audit.",
+                                            epilog=exit_help, formatter_class=argparse.RawDescriptionHelpFormatter)
+    instruction_audit.add_argument("--target", required=True, help="Existing repository or skill directory.")
+    instruction_audit.add_argument("--scope", choices=("auto", "repository", "skill"), default="auto",
+                                   help="Select the scope explicitly when the target is both a repo root and a skill.")
+    instruction_audit.add_argument("--repository-root", help="Explicit containing scope for a checkout without Git metadata.")
+    instruction_audit.add_argument("--output", help="New directory outside the repository; defaults to a new private directory in the user home.")
+    inventory_limits(instruction_audit)
     profiles = commands.add_parser("profile", help="Return all canonical rules plus scope decisions; no compliance verdict.")
     scope(profiles)
     kb = commands.add_parser("kb", help="Verify, list, read, search, or explicitly extract the preserved archive.")
@@ -826,8 +898,11 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     try:
         args = parser().parse_args(argv)
-        if (args.command == "skill-builder-audit" or args.command == "check" and args.record) and not sys.flags.isolated:
+        if (args.command in {"skill-builder-audit", "audit-agent-instructions"} or
+                args.command == "check" and args.record) and not sys.flags.isolated:
             raise BuilderError("Run this operation with python3 -I -B so target/CWD/PYTHONPATH cannot supply dependency imports.")
+        if args.command == "audit-agent-instructions":
+            return instruction_audit_inventory(args)
         kb = KnowledgeBase()
         if args.command == "skill-builder-create":
             return create_project(args, kb)
