@@ -37,6 +37,8 @@ SOURCE_FILES = {
 }
 SOURCE_DIRS = {"skills", "docs", "tests", "tools", "evals", "validation", ".github", ".agents", "assets"}
 PLUGIN_ASSETS = {"assets/icon.png", "assets/icon-dark.png"}
+INSTRUCTION_AUDIT_ENTRY = "skills/audit-agent-instructions/SKILL.md"
+INSTRUCTION_AUDIT_COMMAND = "commands/audit-agent-instructions.md"
 OMIT_PARTS = {"__pycache__", ".pytest_cache", ".venv", ".git", "dist"}
 MAX_INPUT_BYTES = 128 * 1024 * 1024
 EXPECTED_KB_HASH = "9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc687ddaabb204"
@@ -250,7 +252,7 @@ def source_files() -> dict[str, bytes]:
 def plugin_files(runtime: dict[str, bytes]) -> dict[str, bytes]:
     """Select this project's skills-only upload; never include repository evidence."""
     files = {f"skills/skill-builder/{name}": data for name, data in runtime.items()}
-    for name in sorted({"plugin.json", "LICENSE.md", "NOTICE.md"} | PLUGIN_ASSETS):
+    for name in sorted({"plugin.json", "LICENSE.md", "NOTICE.md", INSTRUCTION_AUDIT_ENTRY} | PLUGIN_ASSETS):
         files[name] = regular_bytes(ROOT / name, boundary=ROOT)
     validate_plugin(files)
     return files
@@ -336,7 +338,7 @@ def validate_runtime_navigation(files: dict[str, bytes], prefix: str) -> None:
                 raise ValueError(f"Invalid runtime link syntax in {name}: {exc}") from exc
 
     entrypoint = prefix + "SKILL.md"
-    mode_links = set()
+    local_links = {}
     for source, (_, links) in documents.items():
         for link in links:
             url = urlsplit(link)
@@ -347,16 +349,18 @@ def validate_runtime_navigation(files: dict[str, bytes], prefix: str) -> None:
                 raise ValueError(f"Unpackaged runtime link in {source}: {link}")
             if url.fragment and target in documents and unquote(url.fragment) not in documents[target][0]:
                 raise ValueError(f"Missing runtime link anchor in {source}: {link}")
-            if source == entrypoint:
-                mode_links.add(target)
+            local_links.setdefault(source, set()).add(target)
     routes = {prefix + f"commands/skill-builder-{mode}.md" for mode in ("create", "audit", "explain")}
-    if routes - mode_links:
-        raise ValueError(f"Missing runtime mode links in {entrypoint}: {', '.join(sorted(routes - mode_links))}")
+    missing = routes - local_links.get(entrypoint, set())
+    if missing:
+        raise ValueError(f"Missing runtime mode links in {entrypoint}: {', '.join(sorted(missing))}")
+    if prefix + INSTRUCTION_AUDIT_COMMAND not in local_links.get(prefix + "commands/skill-builder-audit.md", set()):
+        raise ValueError("Missing runtime instruction audit route in the general audit")
 
 
 def validate_plugin(files: dict[str, bytes]) -> dict:
     """Bounded local package checks, not a portal scan or directory approval."""
-    expected = {"plugin.json", "LICENSE.md", "NOTICE.md"} | PLUGIN_ASSETS
+    expected = {"plugin.json", "LICENSE.md", "NOTICE.md", INSTRUCTION_AUDIT_ENTRY} | PLUGIN_ASSETS
     runtime_prefix = "skills/skill-builder/"
     for name in files:
         if name not in expected and not name.startswith(runtime_prefix):
@@ -381,6 +385,12 @@ def validate_plugin(files: dict[str, bytes]) -> dict:
     if missing_templates:
         raise ValueError(f"Missing required evaluation templates: {', '.join(sorted(missing_templates))}")
     validate_runtime_navigation(files, runtime_prefix)
+    # The native entry is a plugin adapter. The portable workflow lives in the
+    # same skill folder as the general audit and does not need this adapter.
+    sibling_route = posixpath.relpath(runtime_prefix + INSTRUCTION_AUDIT_COMMAND,
+                                      posixpath.dirname(INSTRUCTION_AUDIT_ENTRY))
+    if f"`{sibling_route}`".encode() not in files[INSTRUCTION_AUDIT_ENTRY]:
+        raise ValueError("Missing plugin instruction audit route to the shared procedure")
     manifest = json.loads(files["plugin.json"])
     if not isinstance(manifest, dict):
         raise ValueError("Plugin manifest must be an object")

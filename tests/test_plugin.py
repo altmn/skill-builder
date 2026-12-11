@@ -28,7 +28,8 @@ class PluginPackageTests(unittest.TestCase):
         return files
 
     def test_upload_inventory_is_exact_and_kb_is_preserved(self):
-        self.assertEqual(set(self.payload), {"plugin.json", "LICENSE.md", "NOTICE.md"}
+        self.assertEqual(set(self.payload), {"plugin.json", "LICENSE.md", "NOTICE.md",
+                                            "skills/audit-agent-instructions/SKILL.md"}
                          | release.PLUGIN_ASSETS
                          | {"skills/skill-builder/" + n for n in release.runtime_files()})
         self.assertEqual(release.validate_plugin(self.payload)["outcome"], "passed")
@@ -78,6 +79,20 @@ class PluginPackageTests(unittest.TestCase):
         files[entrypoint] = files[entrypoint].replace(b"](commands/skill-builder-audit.md)", b"](references/cli.md)")
         with self.assertRaisesRegex(ValueError, "runtime mode"):
             release.validate_plugin(files)
+
+    def test_instruction_audit_routes_cannot_be_dropped_from_the_plugin(self):
+        entry = "skills/audit-agent-instructions/SKILL.md"
+        general = "skills/skill-builder/commands/skill-builder-audit.md"
+        without_entry = self.payload.copy()
+        del without_entry[entry]
+        with self.assertRaisesRegex(ValueError, "Missing required plugin payload"):
+            release.validate_plugin(without_entry)
+        for name, route in ((entry, b"../skill-builder/commands/audit-agent-instructions.md"),
+                            (general, b"[audit-agent-instructions](audit-agent-instructions.md)")):
+            self.assertIn(route, self.payload[name])
+            files = {**self.payload, name: self.payload[name].replace(route, b"audit instructions")}
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "instruction audit route"):
+                release.validate_plugin(files)
 
     def test_markdown_examples_cannot_supply_a_required_route(self):
         entrypoint = "skills/skill-builder/SKILL.md"

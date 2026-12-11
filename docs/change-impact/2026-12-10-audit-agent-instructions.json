@@ -1,0 +1,89 @@
+{
+  "schema_version": "1.0.0",
+  "summary": "Add a read-only instruction audit that prepares an evidence-linked refactor and blinded evaluation plan. Provide a dedicated Codex entry and route the general audit through the same portable procedure.",
+  "base_revision": "888c4cd",
+  "applicable_rules": [
+    "FMT-002",
+    "FMT-008",
+    "HOST-01",
+    "CMD-002",
+    "CMD-004",
+    "SEC-001",
+    "EVAL-001",
+    "EVAL-002",
+    "EVAL-006",
+    "LIFE-009"
+  ],
+  "reviewed_paths": [
+    "CHANGELOG.md",
+    "README.md",
+    "VERSION",
+    "docs/architecture.md",
+    "docs/change-impact/2026-12-10-audit-agent-instructions.json",
+    "docs/releases/1.1.0.md",
+    "plugin.json",
+    "skills/audit-agent-instructions/SKILL.md",
+    "skills/skill-builder/VERSION",
+    "skills/skill-builder/commands/audit-agent-instructions.md",
+    "skills/skill-builder/commands/skill-builder-audit.md",
+    "skills/skill-builder/references/cli.md",
+    "skills/skill-builder/references/hosts/codex.md",
+    "skills/skill-builder/references/prose-policy.md",
+    "skills/skill-builder/references/release-status.md",
+    "skills/skill-builder/scripts/skill_builder.py",
+    "tests/test_instruction_audit.py",
+    "tests/test_plugin.py",
+    "tools/build_release.py",
+    "tools/check_project.py"
+  ],
+  "workflows": {
+    "create": {
+      "decision": "no_change_needed",
+      "reason": "The added procedure and helper prepare an audit of an existing target. Create continues to deliver a candidate with its existing support artifacts through the same portable and plugin packages.",
+      "owners": [
+        "skills/skill-builder/commands/skill-builder-create.md",
+        "skills/skill-builder/scripts/skill_builder.py"
+      ],
+      "verification": {
+        "status": "passed",
+        "reason": "A disposable subject was created from the plugin payload. The 157-test Python 3.12 suite includes the independent subject create workflow. The Python 3.10 release suite passed all 21 tests.",
+        "commands": [
+          "python3.12 -I -B -m unittest discover -s tests -v (pinned validators)",
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_release.py -v"
+        ],
+        "evidence": [
+          "tests/test_plugin.py",
+          "tests/test_target_workflows.py",
+          "tests/test_release.py"
+        ]
+      }
+    },
+    "audit": {
+      "decision": "updated",
+      "reason": "Both invocation routes apply the same policy and target boundaries. The helper prepares a detached inventory independent of the portable format validator. Detailed evidence and a study plan are linked from a short report.",
+      "owners": [
+        "skills/audit-agent-instructions/SKILL.md",
+        "skills/skill-builder/commands/audit-agent-instructions.md",
+        "skills/skill-builder/commands/skill-builder-audit.md",
+        "skills/skill-builder/scripts/skill_builder.py",
+        "tools/build_release.py"
+      ],
+      "verification": {
+        "status": "passed",
+        "reason": "The fixture checks cover AGENTS-only repositories, byte counts, one-skill scope, symlinks, omissions, denied in-repo output, target preservation and identical input evidence from both packages. Codex skills/list discovered both entry points in an isolated plugin install from two working directories. A manual example exercised the report, linked claim detail, missing policy, protected marker, and unrun evaluation plan.",
+        "commands": [
+          "python3.12 -I -B tools/check_project.py --require-validators (pinned validators)",
+          "python3.12 -I -B -m unittest discover -s tests -v (pinned validators)",
+          "python3.10 -I -B -S tools/build_release.py --output <detached-directory>",
+          "Codex app-server --stdio; skills/list with forceReload in an isolated install"
+        ],
+        "evidence": [
+          "tests/test_instruction_audit.py",
+          "tests/test_plugin.py",
+          "tests/test_target_workflows.py"
+        ],
+        "limits": "Native discovery and static helper behavior were verified. Native model task trials and a target-specific ablation have not run."
+      }
+    }
+  }
+}

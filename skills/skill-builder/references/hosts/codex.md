@@ -6,6 +6,8 @@ Documentation reviewed November 22, 2026. [Codex skill guide](https://learn.chat
 
 Use `$skill-builder skill-builder-create` or `$skill-builder skill-builder-audit` in a surface that supports dollar selection. Use the native selector on other surfaces. Compare the actual selected path or artifact identity when names collide. The current working directory does not determine the selected resource root.
 
+The plugin's `$skill-builder:audit-agent-instructions` entry uses the [same instruction audit procedure](../../commands/audit-agent-instructions.md) as the general audit.
+
 ## Capabilities and effects
 
 Resolve the helper relative to the active skill and bind only tools available in the session. If the host exposes logical references, use its reader. If execution is unavailable, perform feasible manual work and record the unrun checks.
