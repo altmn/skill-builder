@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.0.0",
+  "summary": "Keep workstation files in a shared .local folder without adding the root directory or its symlink to Git.",
+  "base_revision": "f1a8a827803bd9a512fbe4f7d88050321e978f96",
+  "reviewed_paths": [
+    ".gitignore",
+    "docs/change-impact/2026-12-10-shared-local-directory.json"
+  ],
+  "workflows": {
+    "create": {
+      "decision": "no_change_needed",
+      "reason": "The root ignore rule applies to this source repository. Skill creation inputs, generated subject files, and the release allowlist are unchanged.",
+      "owners": [
+        "skills/skill-builder/commands/skill-builder-create.md"
+      ],
+      "verification": {
+        "status": "passed",
+        "reason": "Git attributes the root symlink ignore to .gitignore. The local project check passed its available structural checks, and all 11 workflow-impact tests passed.",
+        "commands": [
+          "git check-ignore -v -- .local",
+          "python3 -I -B tools/check_project.py",
+          "python3 -I -B -m unittest discover -s tests -p test_workflow_impact.py -v"
+        ],
+        "evidence": [
+          ".gitignore",
+          "tests/test_workflow_impact.py"
+        ],
+        "limits": "The local project check lacked PyYAML. Native workflow trials were outside the Git ignore change."
+      }
+    },
+    "audit": {
+      "decision": "no_change_needed",
+      "reason": "The ignore rule covers workstation notes at the source root. It leaves audit targets, evidence validation, and packaged audit instructions unchanged.",
+      "owners": [
+        "skills/skill-builder/commands/skill-builder-audit.md"
+      ],
+      "verification": {
+        "status": "passed",
+        "reason": "Git attributes the root symlink ignore to .gitignore. The local project check passed its available structural checks, and all 11 workflow-impact tests passed.",
+        "commands": [
+          "git check-ignore -v -- .local",
+          "python3 -I -B tools/check_project.py",
+          "python3 -I -B -m unittest discover -s tests -p test_workflow_impact.py -v"
+        ],
+        "evidence": [
+          ".gitignore",
+          "tests/test_workflow_impact.py"
+        ],
+        "limits": "The local project check lacked PyYAML. Native workflow trials were outside the Git ignore change."
+      }
+    }
+  }
+}
