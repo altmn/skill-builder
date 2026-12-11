@@ -1,6 +1,6 @@
 # Current release status
 
-Version: **1.1.0**, prepared December 10, 2026. Standalone, source and portable plugin archives are separate. The plugin declares required local execution. The MIT grant began at rc.2; third-party exceptions remain. Consult the current installation and discovery receipts for observed host results. Behavioral acceptance and directory approval require their own evidence.
+Version: **1.1.1**, prepared December 10, 2026. Standalone, source and portable plugin archives are separate. The plugin declares required local execution. The MIT grant began at rc.2; third-party exceptions remain. Consult the current installation and discovery receipts for observed host results. Behavioral acceptance and directory approval require their own evidence.
 
 Build receipts record local preparation. Remote GitHub publication is recorded separately. OpenAI publisher verification, exact-draft scans, attestations, submission and publication remain later portal steps.
 

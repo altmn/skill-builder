@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0.0",
+  "summary": "A repository audit conflated ignored filesystem omissions with Git coverage, required manual binding reconciliation, and lacked a report integrity check. The instruction audit now reconciles tracked paths, records source bindings and alternate exposure, and validates detached review artifacts.",
+  "reviewed_paths": [
+    "CHANGELOG.md",
+    "README.md",
+    "VERSION",
+    "docs/releases/1.1.1.md",
+    "plugin.json",
+    "skills/skill-builder/VERSION",
+    "skills/skill-builder/commands/audit-agent-instructions.md",
+    "skills/skill-builder/references/cli-result.schema.json",
+    "skills/skill-builder/references/cli.md",
+    "skills/skill-builder/references/release-status.md",
+    "skills/skill-builder/scripts/instruction_audit.py",
+    "skills/skill-builder/scripts/skill_builder.py",
+    "tests/test_instruction_audit.py"
+  ],
+  "workflows": {
+    "create": {
+      "decision": "no_change_needed",
+      "reason": "The new source-control, binding, and report contracts apply only to instruction audit commands. The creation procedure, source archive, requirement selection, and scaffold files remain on their existing entry points.",
+      "owners": ["skills/skill-builder/commands/skill-builder-create.md", "skills/skill-builder/scripts/skill_builder.py"],
+      "verification": {
+        "status": "passed",
+        "reason": "The full pinned-validator suite passed all 163 tests, including the existing create, standalone, and combined workflow regression tests.",
+        "commands": ["python3 -I -B -m unittest discover -s tests -q"],
+        "evidence": ["tests/test_skill_builder.py", "tests/test_uber_workflows.py"]
+      }
+    },
+    "audit": {
+      "decision": "updated",
+      "reason": "Both audit routes share the Git-aware filesystem inventory, registered and frozen bindings, and verified Markdown report with a separate structured review. Subject execution, native activation trials, and pruning are outside this read-only workflow.",
+      "owners": ["skills/skill-builder/commands/audit-agent-instructions.md", "skills/skill-builder/scripts/instruction_audit.py"],
+      "verification": {
+        "status": "passed",
+        "reason": "Eleven Python 3.10 standard-library instruction audit tests passed. A read-only repository rerun verified 857 tracked files, 904 screened paths, a canonical skill and generated projection, and 148 evidence-linked claims at an unchanged subject commit. Its detached brief, evidence, binding report and unrun study passed validation. Native discovery and subject trials were outside the check.",
+        "commands": [
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_instruction_audit.py -v",
+          "python3.10 -I -B -S skills/skill-builder/scripts/skill_builder.py audit-agent-instructions --target <subject-root> --scope repository",
+          "python3.10 -I -B -S skills/skill-builder/scripts/skill_builder.py validate-instruction-report --workspace <detached-audit>"
+        ],
+        "evidence": ["tests/test_instruction_audit.py", "skills/skill-builder/references/cli.md"]
+      }
+    }
+  }
+}
