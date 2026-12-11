@@ -17,3 +17,4 @@ work/
 !/validation/**/*.log
 !/validation/uber-native-2026-11-24/native-views/*/target/
 !/validation/uber-native-2026-11-24/native-views/*/target/**
+/.local
