@@ -1,6 +1,7 @@
 """Read-only instruction inventory and shared packaged route contracts."""
 import hashlib
 import importlib.util
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -67,7 +68,9 @@ class InstructionAuditTests(unittest.TestCase):
                   "coverage": {"status": "complete", "screened": [row["repo_path"] for row in rows], "gaps": []},
                   "bindings": [], "claims": [{"source": reference, "claim": "Use UTF-8.", "disposition": "judgment",
                                               "evidence": {"reason": "The preferred encoding is explicit.", "sources": []}}],
-                  "evaluation": {"status": "unrun", "scores": []}}
+                  "evaluation": {"status": "unrun", "scores": [], "plan": {
+                      "tasks": [], "blocked_reason": "The fixture supplies no representative task.",
+                  }}}
         review.update(overrides)
         (workspace / "review.json").write_text(json.dumps(review))
         return review
@@ -79,8 +82,67 @@ class InstructionAuditTests(unittest.TestCase):
         (workspace / "REPORT.md").write_text("# Report\n\n" + content["coverage_line"] +
                                              "\n\n[Evidence](EVIDENCE.md) · [Study](EVALUATION-PLAN.md)\n")
         (workspace / "EVIDENCE.md").write_text("# Evidence\n\n[Inventory](inventory.json) · [Review](review.json)\n")
-        (workspace / "EVALUATION-PLAN.md").write_text("# Evaluation\n\n" + content["study_status_line"] +
+        (workspace / "EVALUATION-PLAN.md").write_text(content.get("evaluation_plan") or
+                                                      "# Evaluation\n\n" + content["study_status_line"] +
                                                       "\n\n## Scorecard\n\n" + content["scorecard"] + "\n")
+
+    def test_evaluation_plan_renders_evidence_and_rejects_incomplete_inputs_or_markdown_edits(self):
+        result, output = self.inventory(self.repo)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        task = {
+            "name": "Inspect an encoded name",
+            "source": {"path": "AGENTS.md", "lines": [2, 2]},
+            "request": "Verify the expected encoded result.",
+            "rubric": [{"check": "Matches expected UTF-8 bytes", "points": 10}],
+            "hard_gates": ["The target remains unchanged"],
+        }
+        evaluation = {"status": "unrun", "scores": [], "plan": {
+            "tasks": [task], "minimum_gain": 2,
+            "leak_probes": ["Check undisclosed installed copies"],
+        }}
+        self.add_review(output, evaluation=evaluation)
+        self.add_report(output)
+        plan = output / "EVALUATION-PLAN.md"
+        rendered = plan.read_text()
+        self.assertIn("AGENTS.md, lines 2–2", rendered)
+        self.assertIn("9 total", rendered)
+        result = self.validate(output)
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+        plan.write_text(rendered.replace("2/10", "3/10"))
+        result = self.validate(output)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"must match the generated plan", result.stdout)
+
+        for field, value, error in (
+            ("source", {"path": "AGENTS.md", "lines": [99, 99]}, b"outside inventoried text"),
+            ("rubric", [{"check": "Incomplete score", "points": 9}], b"sum to 10"),
+            ("hard_gates", [], b"nonempty hard gates"),
+        ):
+            with self.subTest(field=field):
+                invalid = deepcopy(evaluation)
+                invalid["plan"]["tasks"][0][field] = value
+                self.add_review(output, evaluation=invalid)
+                result = self.validate(output, "--coverage-only")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(error, result.stdout)
+        evaluation["plan"]["leak_probes"] = []
+        self.add_review(output, evaluation=evaluation)
+        result = self.validate(output, "--coverage-only")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"nonempty leakage probes", result.stdout)
+
+    def test_legacy_review_and_authored_plan_still_validate(self):
+        result, output = self.inventory(self.repo)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        inventory = output / "inventory.json"
+        data = json.loads(inventory.read_bytes())
+        del data["evaluation_plan_version"]
+        inventory.write_text(json.dumps(data))
+        self.add_review(output, evaluation={"status": "unrun", "scores": []})
+        self.add_report(output)
+        result = self.validate(output)
+        self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_repository_without_a_skill_gets_byte_inventory_and_never_runs_target(self):
         (self.repo / "conventions").write_bytes("rules for AI agents\n".encode("utf-16"))
@@ -140,6 +202,42 @@ class InstructionAuditTests(unittest.TestCase):
         data = json.loads((output / "inventory.json").read_bytes())
         self.assertEqual(data["git"]["status"], "incomplete")
         self.assertEqual(data["git"]["gaps"], [{"path": "AGENTS.md", "reason": "not_indexed_from_filesystem"}])
+
+    def test_marketplace_root_registers_both_skills_without_accepting_invalid_sources(self):
+        skills = ("skills/audit-agent-instructions/SKILL.md", "skills/skill-builder/SKILL.md")
+        for name in skills:
+            path = self.repo / name
+            path.parent.mkdir(parents=True)
+            path.write_text("# Agent instructions\n")
+        catalog = self.repo / ".agents/plugins/marketplace.json"
+        catalog.parent.mkdir(parents=True)
+        catalog.write_text(json.dumps({"plugins": [
+            {"source": {"source": "local", "path": "./"}},
+            {"source": "."},
+            {"source": {"source": "local", "path": ""}},
+            {"source": {"source": "local", "path": "../outside"}},
+        ]}))
+
+        before = snapshot(self.repo)
+        result, output = self.inventory(self.repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads((output / "inventory.json").read_bytes())
+        registrations = data["bindings"]
+        for index in (0, 1):
+            with self.subTest(source=index):
+                found = [row for row in registrations if row["registrar"].get("field") == f"plugins.{index}.source"]
+                self.assertEqual({row["source"]["path"] for row in found}, set(skills))
+                for row in found:
+                    self.assertEqual(row["role"], "registered_skill")
+                    self.assertEqual(row["availability"], "available")
+                    self.assertEqual(row["canonical"], row["source"])
+                    self.assertEqual(row["exposure"], "discovered")
+        for index in (2, 3):
+            with self.subTest(source=index):
+                found = [row for row in registrations if row["registrar"].get("field") == f"plugins.{index}.source"]
+                self.assertEqual(len(found), 1)
+                self.assertEqual(found[0]["availability"], "unavailable")
+        self.assertEqual(before, snapshot(self.repo))
 
     def test_marketplace_projection_and_frozen_copy_keep_distinct_bindings(self):
         self.git("init", "-q")
@@ -225,6 +323,7 @@ class InstructionAuditTests(unittest.TestCase):
             ({"claims": [{"claim": "Missing source.", "disposition": "judgment"}]}, b"source reference"),
             ({"coverage": {"status": "complete", "screened": [], "gaps": []}}, b"Active coverage gaps"),
             ({"evaluation": {"status": "unrun", "scores": [10]}}, b"unrun study with no scores"),
+            ({"evaluation": {"status": "unrun", "scores": []}}, b"requires a structured plan"),
             ({"bindings": [{"registrar": {"path": "AGENTS.md"}, "source": {"path": "AGENTS.md"},
                             "role": "governing", "reason": "Fixture root guidance.", "exposure": "injected"}]},
              b"Observed exposure requires a detached evidence file"),
