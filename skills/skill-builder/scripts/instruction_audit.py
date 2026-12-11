@@ -16,11 +16,14 @@ GIT_TIMEOUT = 15
 MARKETPLACES = {".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json"}
 DECLARED_EXCLUSION = "explicit_development_or_git_metadata_exclusion"
 UNRUN = "The study is unrun."
-SCORECARD = """| Condition | Outcome |
-| --- | --- |
-| Full | Unrun |
-| Domain-only | Unrun |
-| Minimal | Unrun |"""
+CONDITIONS = {
+    "Full": "Current instructions and skills.",
+    "Domain-only": "Only the instructions relevant to the subject's domain.",
+    "Minimal": "Minimal root instructions with no extra instruction exposure.",
+}
+REPLICATES = 3
+SCORECARD = "\n".join(["| Condition | Outcome |", "| --- | --- |",
+                       *(f"| {name} | Unrun |" for name in CONDITIONS)])
 LOCAL_LINK = re.compile(r"(?<!!)(?<!\\)\[[^\]\n]+\]\((?:<([^<>\n]+)>|([^\s()]+))\)")
 
 
@@ -45,6 +48,12 @@ def array_value(value, label):
 
 def nonblank(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def plan_text(value, label):
+    require(nonblank(value) and value == value.strip() and value.splitlines() == [value],
+            f"Enter a single line for {label}.")
+    return re.sub(r"([\\`*_\[\]<>])", r"\\\1", value)
 
 
 def git_command(root):
@@ -199,7 +208,7 @@ class BindingDiscovery:
                 local = value.get("path") if isinstance(value, dict) and value.get("source") == "local" else value
                 if not isinstance(local, str) or not (isinstance(value, dict) or local.startswith(".")):
                     continue
-                prefix = local.removeprefix("./").rstrip("/")
+                prefix = "." if local in {".", "./"} else local.removeprefix("./").rstrip("/")
                 try:
                     if prefix != ".":
                         self.builder.safe_relative(prefix)
@@ -247,30 +256,32 @@ class BindingDiscovery:
         return found
 
 
-def prepare(args, builder):
-    target = builder.audit_target(args.target)
+def audit_inputs(target, builder, *, scope="auto", repository_root=None, general=False):
     locations = (target, *target.parents)
     git_roots = [directory for directory in locations if os.path.lexists(directory / ".git")]
     git_root = next(iter(git_roots), None)
-    repository = builder.audit_target(args.repository_root) if args.repository_root else git_root or target
+    repository = builder.audit_target(repository_root) if repository_root else git_root or target
     require(repository in locations, "The repository root must contain the audit target.")
     require(git_root is None or git_root.is_relative_to(repository), "The repository root must include the containing Git checkout.")
-    scope = args.scope
     if scope == "auto":
         entry = target / "SKILL.md"
-        selects_repository = target == repository and (git_root is not None or args.repository_root)
-        scope = "skill" if not selects_repository and not entry.is_symlink() and entry.is_file() else "repository"
+        selects_repository = target == repository and (git_root is not None or repository_root)
+        selects_subtree = general and target != repository
+        has_entry = not entry.is_symlink() and entry.is_file()
+        scope = "skill" if selects_subtree or (not selects_repository and has_entry) else "repository"
     require(scope != "repository" or target == repository,
             "For repository scope select the repository root, or use --scope skill for one skill.")
     boundary = max([repository, *git_roots], key=locations.index)
-    requested_output = args.output or str(Path.home().resolve() / f"skill-builder-instruction-audit-{uuid.uuid4().hex}")
-    destination = builder.checked_destination(requested_output, boundary)
+    return scope, repository, git_root, boundary
+
+
+def inventory_for_target(target, builder, inputs, limits):
+    scope, repository, git_root, boundary = inputs
     discover = BindingDiscovery(target, repository, builder)
-    inventory = builder.inspect_tree(target, **{key: getattr(args, key) for key in builder.AUDIT_LIMITS},
-                                     classify_text=True, observe_file=discover)
+    inventory = builder.inspect_tree(target, **limits, classify_text=True, observe_file=discover)
     for row in [*inventory["files"], *inventory["omissions"]]:
         row["repo_path"] = (discover.prefix / row["path"]).as_posix()
-    git, tracked, ignored = git_coverage(repository, target, git_root, inventory, args.max_entries)
+    git, tracked, ignored = git_coverage(repository, target, git_root, inventory, limits["max_entries"])
     for row in [*inventory["files"], *inventory["omissions"]]:
         path = row["repo_path"]
         status = "tracked" if path in tracked else "ignored" if path in ignored else (
@@ -281,18 +292,30 @@ def prepare(args, builder):
     for row in rows.values():
         row.setdefault("reachability", "unknown")
         row.setdefault("role", "unclassified")
-    ancestors = locations[1:locations.index(repository) + 1] if scope == "skill" else ()
+    ancestors = [p for p in target.parents if p.is_relative_to(repository)] if scope == "skill" else ()
     inventory.update(scope=scope, repository_root=str(repository), output_boundary=str(boundary), git=git,
                      tracked_git_coverage=git["status"], bindings=bindings,
-                     governing_directories=[str(p) for p in reversed(ancestors)], audience_review="not_run")
+                     governing_directories=[str(p) for p in reversed(ancestors)], audience_review="not_run",
+                     evaluation_plan_version=1)
+    return inventory
+
+
+def prepare(args, builder):
+    target = builder.audit_target(args.target)
+    inputs = audit_inputs(target, builder, scope=args.scope, repository_root=args.repository_root)
+    *_, boundary = inputs
+    requested_output = args.output or str(Path.home().resolve() / f"skill-builder-instruction-audit-{uuid.uuid4().hex}")
+    destination = builder.checked_destination(requested_output, boundary)
+    inventory = inventory_for_target(target, builder, inputs, builder.audit_limits(args))
     with builder.NewTree(destination) as output:
         output.write("inventory.json", builder.json_bytes(inventory))
-    builder.emit({"outcome": "instruction_inventory_prepared", "output": str(destination), "scope": scope,
-                  "inventory": "inventory.json", "coverage": inventory["coverage"], "tracked_coverage": git["status"],
+    tracked = inventory["tracked_git_coverage"]
+    builder.emit({"outcome": "instruction_inventory_prepared", "output": str(destination), "scope": inventory["scope"],
+                  "inventory": "inventory.json", "coverage": inventory["coverage"], "tracked_coverage": tracked,
                   "audience_review": "not_run", "target_code_executed": False})
     material_gap = any(row["reason"] != DECLARED_EXCLUSION and row["git_status"] != "ignored"
                        for row in inventory["omissions"])
-    return builder.EXIT_FAILED if git["status"] == "incomplete" or material_gap else builder.EXIT_COMPLETED
+    return builder.EXIT_FAILED if tracked == "incomplete" or material_gap else builder.EXIT_COMPLETED
 
 
 class ReportReview:
@@ -421,6 +444,7 @@ class ReportReview:
                                                     exposure=exposure)})
         require(status != "complete" or required <= screened and not unresolved_binding
                 and self.inventory["git"]["status"] != "incomplete"
+                and not self.inventory.get("changed_during_check")
                 and all(row["reason"] == DECLARED_EXCLUSION or row["git_status"] == "ignored"
                         for row in self.inventory["omissions"]),
                 "Active coverage gaps prevent a complete instruction review.")
@@ -444,9 +468,6 @@ class ReportReview:
             require(disposition != "enforceable" or nonblank(evidence.get("acceptance")),
                     "An enforceable claim needs an acceptance check.")
             reviewed.add(path)
-        evaluation = object_value(self.review.get("evaluation"), "evaluation")
-        require(evaluation == {"status": "unrun", "scores": []},
-                "A read-only instruction audit records an unrun study with no scores.")
         git = self.inventory["git"]
         tracked = git["status"].replace("_", " ")
         if git["tracked_paths"] is not None:
@@ -455,6 +476,95 @@ class ReportReview:
         line = (f"Tracked coverage is {tracked}. Filesystem coverage is {filesystem}. "
                 f"Instruction review is {status} ({len(screened)} screened paths, {len(reviewed)} sources with claims).")
         return line
+
+    def evaluation_plan(self):
+        evaluation = object_value(self.review.get("evaluation"), "evaluation")
+        require(self.inventory.get("evaluation_plan_version", 1) == 1, "Unsupported evaluation plan version.")
+        # Earlier detached audits used an authored worksheet. Preserve their validation.
+        if "evaluation_plan_version" not in self.inventory and "plan" not in evaluation:
+            require(evaluation == {"status": "unrun", "scores": []},
+                    "A read-only instruction audit records an unrun study with no scores.")
+            return None
+        require(set(evaluation) == {"status", "scores", "plan"} and
+                evaluation["status"] == "unrun" and evaluation["scores"] == [],
+                "A read-only instruction audit requires a structured plan and an unrun study with no scores.")
+        plan = object_value(evaluation["plan"], "evaluation plan")
+        tasks = array_value(plan.get("tasks"), "evaluation tasks")
+        identity = self.builder.sha256(self.builder.json_bytes(
+            {"inventory_sha256": self.review["inventory_sha256"], "plan": plan}))
+        body = ["# Blinded instruction evaluation", "", UNRUN, "", f"Draft plan SHA-256 is `{identity}`.", ""]
+        if not tasks:
+            require(set(plan) == {"tasks", "blocked_reason"}, "An empty study needs a blocked reason.")
+            body += ["## Blocked", "", plan_text(plan["blocked_reason"], "the blocked reason")]
+        else:
+            body.extend(self.evaluation_tasks(plan, tasks))
+        return "\n".join([*body, "", "## Scorecard", "", SCORECARD, ""])
+
+    def evaluation_tasks(self, plan, tasks):
+        require(set(plan) == {"tasks", "minimum_gain", "leak_probes"} and 1 <= len(tasks) <= 2,
+                "Plan one or two tasks, a pruning threshold, and leakage probes.")
+        gain = plan["minimum_gain"]
+        require(type(gain) is int and 1 <= gain <= 10, "The pruning threshold must be 1 to 10 points.")
+        probes = self.plan_checks(plan["leak_probes"], "leakage probes")
+        body = ["## Tasks and scoring"]
+        names = set()
+        for task in tasks:
+            task = object_value(task, "evaluation task")
+            require(set(task) == {"name", "source", "request", "rubric", "hard_gates"},
+                    "Each task needs a name, cited source, request, rubric, and hard gates.")
+            name = plan_text(task["name"], "the task name")
+            require(name not in names, "Evaluation task names must be distinct.")
+            names.add(name)
+            path = self.reference(task["source"], positioned=True)
+            where = task["source"].get("lines") or task["source"]["field"]
+            location = f"lines {where[0]}–{where[-1]}" if isinstance(where, list) else f"field {where}"
+            location = plan_text(f"{path}, {location}", "the task source")
+            request = plan_text(task["request"], "the representative request")
+            body += ["", f"### {name}", "", request, "", f"Based on {location}.", "",
+                     "Rubric (10 points)", ""]
+            criteria = array_value(task["rubric"], "rubric criteria")
+            checks = {}
+            for criterion in criteria:
+                criterion = object_value(criterion, "rubric criterion")
+                check = plan_text(criterion.get("check"), "the rubric check")
+                points = criterion.get("points")
+                require(set(criterion) == {"check", "points"} and type(points) is int and points > 0 and check not in checks,
+                        "Use distinct rubric checks with positive integer points.")
+                checks[check] = points
+            require(sum(checks.values()) == 10, "Rubric points must sum to 10 for each task.")
+            body += [f"- {points} points · {check}" for check, points in checks.items()]
+            body += ["", "Hard gates", "", *self.plan_checks(task["hard_gates"], "hard gates")]
+        count = len(CONDITIONS) * REPLICATES * len(tasks)
+        return [
+            *body, "", "## Conditions and controls", "",
+            *(f"- **{name}** · {description}" for name, description in CONDITIONS.items()),
+            "",
+            f"Plan {REPLICATES} fresh, randomized sessions per task and condition, {count} total. "
+            "Freeze clean source identities, exact fixtures, host, tools, model settings and budgets before trials. "
+            "Keep protected prose, executable code and required build inputs identical. Separate build access from "
+            "instruction exposure. Treat isolation or protected-prose conflicts as registration blockers.",
+            "",
+            "## Leakage and independent grading", "",
+            *probes, "",
+            "Record tool-returned reads separately from startup injection. Mark unknown exposure and invalidate "
+            "material contamination. Give a separate judge only the frozen rubric and anonymized diffs and built "
+            "artifacts. Keep the condition mapping private, remove identifying cues, and retain automated probes "
+            "alongside blinded judgments.",
+            "",
+            "## Pruning decision", "",
+            "Register the exact plan digest before collecting results. Choose the smallest treatment that clears all "
+            f"hard gates. Retain a larger treatment only if it clears the same gates and improves the mean of task "
+            f"medians by at least {gain}/10 points over the smaller treatment. Report per-task medians, hard-gate "
+            "outcomes, and the registered decision. Preserve every attempt and distinguish never-opened, injected-only, "
+            "and unavailable sources. Verify replacement enforcement before pruning and use regressions for recurring "
+            "checkable failures.",
+        ]
+
+    @staticmethod
+    def plan_checks(value, label):
+        checks = [plan_text(check, label) for check in array_value(value, label)]
+        require(checks and len(checks) == len(set(checks)), f"Provide distinct, nonempty {label}.")
+        return [f"- {check}" for check in checks]
 
     def links(self, doc, text):
         links = set()
@@ -482,7 +592,7 @@ class ReportReview:
             links.add(target)
         return links
 
-    def validate_report(self, coverage):
+    def validate_report(self, coverage, generated):
         brief = self.artifact("REPORT.md").decode("utf-8")
         evidence = self.artifact("EVIDENCE.md").decode("utf-8")
         evaluation = self.artifact("EVALUATION-PLAN.md").decode("utf-8")
@@ -492,10 +602,13 @@ class ReportReview:
                 "Main report must link the evidence and evaluation plan.")
         require({"inventory.json", "review.json"} <= self.links("EVIDENCE.md", evidence),
                 "Evidence must link the raw inventory and structured review.")
-        require(UNRUN in evaluation.splitlines(), "Evaluation plan must explicitly record that the study is unrun.")
-        scorecard = re.split(r"^## Scorecard\s*$", evaluation, flags=re.MULTILINE)
-        require(len(scorecard) == 2 and scorecard[1].strip() == SCORECARD,
-                "Use the unrun scorecard as the final section of the evaluation plan.")
+        if generated is None:
+            require(UNRUN in evaluation.splitlines(), "Evaluation plan must explicitly record that the study is unrun.")
+            scorecard = re.split(r"^## Scorecard\s*$", evaluation, flags=re.MULTILINE)
+            require(len(scorecard) == 2 and scorecard[1].strip() == SCORECARD,
+                    "Use the unrun scorecard as the final section of the evaluation plan.")
+        else:
+            require(evaluation == generated, "Evaluation plan Markdown must match the generated plan and unrun scorecard.")
         self.links("EVALUATION-PLAN.md", evaluation)
 
 
@@ -504,12 +617,15 @@ def run(args, builder):
         return prepare(args, builder)
     review = ReportReview(args.workspace, builder)
     coverage = review.validate_evidence()
+    evaluation = review.evaluation_plan()
     result = {"coverage_line": coverage}
     if args.bindings:
         result["bindings"] = review.bindings
     if args.coverage_only:
+        if evaluation is not None:
+            result["evaluation_plan"] = evaluation
         builder.emit({"outcome": "review_validated", "study_status_line": UNRUN, "scorecard": SCORECARD, **result})
     else:
-        review.validate_report(coverage)
+        review.validate_report(coverage, evaluation)
         builder.emit({"outcome": "report_validated", "study_status": "unrun", **result})
     return builder.EXIT_COMPLETED

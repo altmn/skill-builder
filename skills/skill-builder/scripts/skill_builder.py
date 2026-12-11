@@ -624,29 +624,39 @@ def audit_target(value: str) -> Path:
 
 def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
     target = audit_target(args.target)
-    destination = checked_destination(args.output, target)
+    audit = load_instruction_audit()
+    builder = sys.modules[__name__]
+    inputs = audit["audit_inputs"](target, builder, general=True)
+    *_, boundary = inputs
+    destination = checked_destination(args.output, boundary)
     selection = select_profile(kb, args.profile, args.modifier, load_overrides(args.overrides))
-    inventory = inspect_tree(target, args.max_files, args.max_file_bytes, args.max_total_bytes, args.max_entries)
+    inventory = audit["inventory_for_target"](target, builder, inputs, audit_limits(args))
     checks = format_checks(kb, target, inventory)
     identity_before = {r["path"]: r.get("sha256") for r in inventory["files"] if r.get("status") == "hashed"}
     changed = []
     for path, digest in identity_before.items():
         try:
-            if sha256(bounded_read(target / path, args.max_file_bytes)) != digest:
+            member = target / path
+            if (member.resolve() != member or not member.is_file()
+                    or sha256(bounded_read(member, args.max_file_bytes)) != digest):
                 changed.append(path)
         except (OSError, BuilderError):
             changed.append(path)
     result = {"outcome": "static_preparation_completed", "audit_verdict": "inconclusive", "output": str(destination),
               "static_checks": checks["outcome"], "inventory_coverage": inventory["coverage"], "changed_during_check": changed,
               "full_semantic_review": "not_run", "host_trials": "not_run", "target_code_executed": False, "release_ready": False,
+              "instruction_workspace": "instruction-audit",
               "evaluation_plan": "EVALUATION-PLAN.md", "evaluation_review": "evaluation-review.json"}
     if changed:
         result["static_checks"] = "failed"
         result["audit_verdict"] = "failed"
     elif checks["outcome"] == "failed":
         result["audit_verdict"] = "failed"
+    inventory["changed_during_check"] = changed
+    inventory_data = json_bytes(inventory)
     with NewTree(destination) as output:
-        output.write("inventory.json", json_bytes(inventory))
+        output.write("inventory.json", inventory_data)
+        output.write(result["instruction_workspace"] + "/inventory.json", inventory_data)
         output.write("static-checks.json", json_bytes(checks))
         output.write("rule-selection.json", json_bytes(selection))
         output.write("rule-traceability.json", json_bytes(traceability(selection, target.name)))
@@ -657,14 +667,15 @@ def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
         output.write("AUDIT-PROJECT-INSTRUCTIONS.md", kb.read("templates/AUDIT-PROJECT-INSTRUCTIONS.md"))
         write_evaluation_support(output, "audit", target.name)
         output.write("README.md", ("# Audit preparation\n\nVerdict: " + result["audit_verdict"] + ". This is static evidence and an assessment workspace, not a completed semantic audit.\n\n"
-                     "## Evidence\n\n`inventory.json` records bounded filesystem identities and all omissions. `static-checks.json` records the preserved portable validator's exact scope and limits. `rule-traceability.json` contains all 99 decisions with no invented passing evidence.\n\n"
+                     "## Evidence\n\n`inventory.json` records bounded identities and omissions. The `instruction-audit/` workspace uses the same inventory. `static-checks.json` records the portable validator's scope. `rule-traceability.json` contains all 99 applicability decisions.\n\n"
                      "## Complete the audit\n\nRead the full preserved audit instructions, inspect authoritative instructions and relevant implementation owners, evaluate every adopted rule and scope exclusion, add evidence-linked findings, and execute only separately authorized reviewed checks. Fill the report template. Keep static inference, reproduced behavior, documentation, and recommendations separate. Do not inherit historical host/test passes for changed bytes.\n\n"
                      "Complete EVALUATION-REVIEW.md and evaluation-review.json with target evidence about routing, controls, independent grading, context/resources and supported claims. EVALUATION-PLAN.md and evals/*.json.template support separately authorized target-specific verification; builder test results do not establish target quality.\n\n"
-                     "No candidate script, test, hook, installer, or repository configuration was executed. No Git commit identity or tracked-file completeness is claimed. Host discovery, functional behavior, permissions, and maintenance support remain untested.\n").encode())
+                     "No candidate script, test, hook, installer, or repository configuration was executed. Git coverage describes index paths on disk. Host discovery, functional behavior, permissions, and maintenance support remain untested.\n").encode())
     emit(result)
     if checks["outcome"] == "blocked":
         return EXIT_BLOCKED
-    if changed or checks["outcome"] == "failed" or inventory["coverage"] == "incomplete":
+    if (changed or checks["outcome"] == "failed" or inventory["coverage"] == "incomplete"
+            or inventory["tracked_git_coverage"] == "incomplete"):
         return EXIT_FAILED
     return EXIT_COMPLETED
 
@@ -687,9 +698,13 @@ def text_candidate(data: bytes) -> bool:
     return True
 
 
-def run_instruction_audit(args: argparse.Namespace) -> int:
+def load_instruction_audit() -> dict[str, Any]:
     # Load the packaged sibling from source without creating a bytecode cache.
-    audit = runpy.run_path(str(SKILL_ROOT / "scripts/instruction_audit.py"))
+    return runpy.run_path(str(SKILL_ROOT / "scripts/instruction_audit.py"))
+
+
+def run_instruction_audit(args: argparse.Namespace) -> int:
+    audit = load_instruction_audit()
     try:
         return audit["run"](args, sys.modules[__name__])
     except audit["AuditError"] as exc:
@@ -811,6 +826,10 @@ def positive(value: str) -> int:
     return result
 
 
+def audit_limits(args: argparse.Namespace) -> dict[str, int]:
+    return {key: getattr(args, key) for key in AUDIT_LIMITS}
+
+
 def parser() -> argparse.ArgumentParser:
     exit_help = ("Process exit status\n"
                  f"  {EXIT_COMPLETED}  The operation completed within its stated scope.\n"
@@ -836,7 +855,7 @@ def parser() -> argparse.ArgumentParser:
                                 help="Prepare a read-only target inventory, static checks, and an incomplete audit workspace.",
                                 epilog=exit_help, formatter_class=argparse.RawDescriptionHelpFormatter)
     audit.add_argument("--target", required=True, help="Existing nonsymlink directory; candidate code is never executed.")
-    audit.add_argument("--output", required=True, help="New directory outside the target and installed skill roots.")
+    audit.add_argument("--output", required=True, help="New directory outside the audited checkout and installed skill roots.")
     def inventory_limits(p: argparse.ArgumentParser) -> None:
         p.add_argument("--max-files", type=positive, default=AUDIT_LIMITS["max_files"],
                        help="Maximum recorded files and special entries (default: %(default)s).")

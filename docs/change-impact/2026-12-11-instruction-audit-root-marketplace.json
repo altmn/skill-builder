@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0.0",
+  "summary": "Recognize root marketplace registrations, share the general and instruction audit inventory, generate the blinded plan, and shorten startup guidance where CI already enforces the record.",
+  "reviewed_paths": [
+    "AGENTS.md",
+    "skills/skill-builder/commands/audit-agent-instructions.md",
+    "skills/skill-builder/commands/skill-builder-audit.md",
+    "skills/skill-builder/references/cli-result.schema.json",
+    "skills/skill-builder/references/cli.md",
+    "skills/skill-builder/scripts/instruction_audit.py",
+    "skills/skill-builder/scripts/skill_builder.py",
+    "tests/test_instruction_audit.py",
+    "tests/test_skill_builder.py"
+  ],
+  "workflows": {
+    "create": {
+      "decision": "no_change_needed",
+      "reason": "The new inventory and study-plan contracts belong to the auditor. Creating a subject still uses the existing scaffold and evaluation preparation. Root startup retains independent assessment of both workflows, and CI still enforces the impact record.",
+      "owners": ["skills/skill-builder/commands/skill-builder-create.md"],
+      "verification": {
+        "status": "passed",
+        "reason": "The pinned Python 3.12 suite exercises creation of a separate subject with target-specific worksheet and evidence outputs.",
+        "commands": ["python3.12 -I -B -m unittest discover -s tests -v"],
+        "evidence": ["tests/test_target_workflows.py"]
+      }
+    },
+    "audit": {
+      "decision": "updated",
+      "reason": "The general and instruction audits use one scan and retain the post-format-check identity comparison. Both accept valid root registrations and disclose invalid bindings. New workspaces produce a structured, evidence-linked plan, and earlier authored plans remain supported.",
+      "owners": [
+        "skills/skill-builder/commands/audit-agent-instructions.md",
+        "skills/skill-builder/commands/skill-builder-audit.md",
+        "skills/skill-builder/scripts/skill_builder.py",
+        "skills/skill-builder/scripts/instruction_audit.py"
+      ],
+      "verification": {
+        "status": "passed",
+        "reason": "The root registration regression failed before the fix. Python 3.10 audit tests cover direct and packaged routes, generated plan validation, and legacy reports. The full suite covers a single general scan, format-check mutation handling, and continuation after blocked format validation. Self-audits used the same inventory for both phases and validated an unrun generated plan against unchanged source bytes. Native exposure and benefit remain unmeasured.",
+        "commands": [
+          "python3.10 -I -B -S -m unittest discover -s tests -p test_instruction_audit.py -v",
+          "python3.12 -I -B -m unittest discover -s tests -v",
+          "python3.12 -I -B skills/skill-builder/scripts/skill_builder.py skill-builder-audit --target <original-checkout> --output <detached-report> --profile resource_assisted",
+          "python3 -I -B -S skills/skill-builder/scripts/skill_builder.py validate-instruction-report --workspace <detached-report>/instruction-audit"
+        ],
+        "evidence": ["tests/test_instruction_audit.py", "tests/test_skill_builder.py"]
+      }
+    }
+  }
+}

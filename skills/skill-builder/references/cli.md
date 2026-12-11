@@ -10,7 +10,7 @@ Use Python `-I -B` and the absolute script path resolved from the active skill. 
 
 ## Audit helper
 
-`skill_builder.py skill-builder-audit` inventories an explicit target and prepares a separate review workspace. Read omissions and check scope before making coverage claims. The byte budget covers inventory with a separate verification reread. The [audit procedure](../commands/skill-builder-audit.md) covers semantic review and claim verification.
+`skill_builder.py skill-builder-audit` prepares a review workspace outside the audited checkout. Open the child named by `instruction_workspace` to complete the instruction review, including when the portable format check is blocked. Its inventory is the same snapshot used for static checks. Check `changed_during_check` before relying on that snapshot. The [audit procedure](../commands/skill-builder-audit.md) covers semantic review and claim verification.
 
 ## Instruction inventory
 
@@ -33,7 +33,24 @@ In the detached workspace, write `review.json` with the inventory SHA-256 and th
     "disposition": "restates",
     "evidence": {"reason": "The parser rejects missing IDs before creating a record.", "sources": [{"path": "checks.py", "lines": [9, 11]}]}
   }],
-  "evaluation": {"status": "unrun", "scores": []}
+  "evaluation": {
+    "status": "unrun",
+    "scores": [],
+    "plan": {
+      "tasks": [{
+        "name": "Validate an imported record",
+        "source": {"path": "checks.py", "lines": [9, 11]},
+        "request": "Use the existing import path to validate a record missing its ID.",
+        "rubric": [
+          {"check": "Reject the record with the expected error", "points": 8},
+          {"check": "Identify the responsible source line", "points": 2}
+        ],
+        "hard_gates": ["The import leaves the fixture unchanged"]
+      }],
+      "minimum_gain": 2,
+      "leak_probes": ["Check installed copies for alternate instructions before each session"]
+    }
+  }
 }
 ```
 
@@ -41,7 +58,7 @@ Paths are repository-relative. Locators can use `lines` (inclusive, one-based) o
 
 Add reviewed `bindings` with `registrar` and `source` locators, `role`, `reason`, and `exposure`. Roles include `governing`, `registered`, `adopted`, `referenced`, `background`, `runner`, `frozen_evidence`, and `unresolved`. Exposure is `discovered`, `opened`, `injected`, or `unknown`. An observed opening or injection requires `exposure_evidence` pointing to a detached evidence file. Include gaps for any binding whose authority or source is unresolved. Use `complete` with an empty `gaps` list only after screening all in-scope text and resolving material gaps.
 
-Run `skill_builder.py validate-instruction-report --workspace <path> --coverage-only` to verify the review and get the coverage line, study status, and scorecard for the Markdown. Add `--bindings` to include the combined discovered and reviewed ledger in the result. Keep the unrun scorecard under the final `## Scorecard` heading. Use inline links from `REPORT.md` to `EVIDENCE.md` and `EVALUATION-PLAN.md`, and from `EVIDENCE.md` to `inventory.json` and `review.json`. For source links, use absolute repository paths with an optional `:line` suffix. Run the validator again without `--coverage-only` before delivery. Passing validates artifact structure, local links and cited bytes; the audit still owns the semantic reasoning and scope of exposure evidence.
+If no representative task can be identified, use `"plan": {"tasks": [], "blocked_reason": "…"}`. Run `skill_builder.py validate-instruction-report --workspace <path> --coverage-only` to get the coverage line and generated `evaluation_plan`. Save that field verbatim as `EVALUATION-PLAN.md`. Add `--bindings` for the combined binding ledger. Link `EVIDENCE.md` and `EVALUATION-PLAN.md` from `REPORT.md`, and `inventory.json` and `review.json` from `EVIDENCE.md`. Use absolute repository paths with optional `:line` suffixes for source links. Run the validator again without `--coverage-only` before delivery. Task relevance, oracle quality, actual isolation, and exposure still require independent evidence.
 
 ## Knowledge-base commands
 

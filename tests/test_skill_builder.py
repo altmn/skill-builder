@@ -33,7 +33,7 @@ class BuilderContracts(unittest.TestCase):
         cls.kb = builder.KnowledgeBase()
 
     def setUp(self):
-        self.work = tempfile.TemporaryDirectory(prefix=".test-builder-", dir=PROJECT)
+        self.work = tempfile.TemporaryDirectory(prefix="test-builder-", dir=Path(tempfile.gettempdir()).resolve())
         self.addCleanup(self.work.cleanup)
         self.root = Path(self.work.name)
 
@@ -361,8 +361,49 @@ class BuilderContracts(unittest.TestCase):
         after = {p.relative_to(target).as_posix(): p.read_bytes() for p in target.rglob("*") if p.is_file()}
         self.assertEqual(before, after)
         inventory = json.loads((output / "inventory.json").read_text())
-        self.assertIn("unknown", inventory["tracked_git_coverage"])
+        self.assertEqual(inventory["tracked_git_coverage"], "unavailable")
         self.assertTrue(any(x["path"] == ".git" for x in inventory["omissions"]))
+        self.assertEqual((output / report["instruction_workspace"] / "inventory.json").read_bytes(),
+                         (output / "inventory.json").read_bytes())
+
+    def test_general_audit_shares_one_scan_and_records_format_check_mutation(self):
+        target = self.candidate()
+        subject = target / "SKILL.md"
+        old_digest = builder.sha256(subject.read_bytes())
+        output = self.root / "audit"
+        args = builder.parser().parse_args(["skill-builder-audit", "--target", str(target),
+                                           "--output", str(output), "--profile", "instruction"])
+
+        def change_during_check(kb, path, inventory):
+            subject.write_text("Changed while the static check was running.")
+            return {"outcome": "passed"}
+
+        with mock.patch.dict(sys.modules, {builder.__name__: builder}), \
+                mock.patch.object(builder, "inspect_tree", wraps=builder.inspect_tree) as scan, \
+                mock.patch.object(builder, "format_checks", side_effect=change_during_check), \
+                mock.patch.object(builder, "emit") as report:
+            self.assertEqual(builder.audit_project(args, self.kb), builder.EXIT_FAILED)
+        scan.assert_called_once()
+        result = report.call_args.args[0]
+        self.assertEqual(result["changed_during_check"], ["SKILL.md"])
+        inventory = (output / "inventory.json").read_bytes()
+        self.assertEqual(inventory, (output / result["instruction_workspace"] / "inventory.json").read_bytes())
+        row = json.loads(inventory)
+        self.assertEqual(row["changed_during_check"], ["SKILL.md"])
+        self.assertEqual(row["files"][0]["sha256"], old_digest)
+        workspace = output / result["instruction_workspace"]
+        (workspace / "review.json").write_text(json.dumps({
+            "inventory_sha256": builder.sha256(inventory),
+            "coverage": {"status": "complete", "screened": ["SKILL.md"], "gaps": []},
+            "bindings": [],
+            "claims": [],
+            "evaluation": {"status": "unrun", "scores": [], "plan": {
+                "tasks": [], "blocked_reason": "The fixture supplies no representative task.",
+            }},
+        }))
+        checked = self.cli("validate-instruction-report", "--workspace", workspace, "--coverage-only")
+        self.assertEqual(checked.returncode, 2)
+        self.assertIn(b"Active coverage gaps", checked.stdout)
 
     def test_audit_missing_resource_propagates_failure(self):
         target = self.candidate(body="Read [required resource](missing.md).\n")
@@ -395,7 +436,12 @@ class BuilderContracts(unittest.TestCase):
         (target / "SKILL.md.template").write_text("A template is not an actual skill.")
         result = self.cli("skill-builder-audit", "--target", target, "--output", self.root / "audit", "--profile", "instruction")
         self.assertEqual(result.returncode, 2)
-        self.assertEqual(self.decoded(result)["static_checks"], "blocked")
+        report = self.decoded(result)
+        self.assertEqual(report["static_checks"], "blocked")
+        workspace = self.root / "audit" / report["instruction_workspace"]
+        inventory = json.loads((workspace / "inventory.json").read_bytes())
+        self.assertEqual(inventory["files"][0]["path"], "SKILL.md.template")
+        self.assertTrue(inventory["files"][0]["text_candidate"])
 
     def test_audit_output_cannot_modify_target(self):
         target = self.candidate()

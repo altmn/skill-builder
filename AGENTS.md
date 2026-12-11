@@ -1,6 +1,6 @@
 # Contributor instructions
 
-Work on a fresh codex/ branch and preserve unrelated changes. Review imported execution chains before running them. Keep improvements to create and audit independently assessed before implementation and delivery. Record the decisions and verification through [workflow impact review](docs/workflow-impact.md).
+Work on a fresh codex/ branch and preserve unrelated changes. Review imported execution chains before running them. Assess effects on create and audit independently before implementation and delivery. See [workflow impact review](docs/workflow-impact.md).
 
 Treat the frozen knowledge archive and historical records as evidence. A source update needs its own archive, provenance, and changed-rule review. Report failed or unavailable checks with the claims they block.
 
