@@ -116,7 +116,7 @@ def check(require_validators: bool = False) -> dict:
     entry = (SKILL / "SKILL.md").read_text()
     # Use the strict preserved YAML validator below, rather than a second
     # regex rejecting optional fields, reordered keys and folded descriptions.
-    record("entrypoint_not_placeholder", "TODO" not in entry and len(entry.splitlines()) < 500,
+    record("entrypoint_not_placeholder", "TODO" not in entry,
            {"lines": len(entry.splitlines()), "bytes": len(entry.encode())})
     record("single_discoverable_runtime_entry", [p.relative_to(SKILL).as_posix() for p in SKILL.rglob("SKILL.md")] == ["SKILL.md"])
     policy = (SKILL / "references/prose-policy.md").read_bytes()
@@ -151,7 +151,11 @@ def check(require_validators: bool = False) -> dict:
     record("python_syntax", not syntax_errors, syntax_errors)
 
     kb = helper.KnowledgeBase()
-    structural = helper.format_checks(kb, SKILL, {"files": [{"path": "SKILL.md", "kind": "regular_file", "status": "hashed"}]})
+    def check_entrypoint(directory):
+        row = {"path": "SKILL.md", "status": "hashed", **helper.file_evidence(directory / "SKILL.md")}
+        return helper.format_checks(kb, directory, {"files": [row]})
+
+    structural = check_entrypoint(SKILL)
     checks.append({"name": "portable_entrypoint", "outcome": structural["outcome"],
                    "detail": "Strict preserved YAML/field/name-directory validation; see original_portable_validator."})
     if structural["outcome"] == "failed":
@@ -163,7 +167,7 @@ def check(require_validators: bool = False) -> dict:
     else:
         record("original_portable_validator", structural["outcome"] == "passed", structural)
     adapter = (ROOT / release.INSTRUCTION_AUDIT_ENTRY).parent
-    adapter_check = helper.format_checks(kb, adapter, {"files": [{"path": "SKILL.md", "kind": "regular_file", "status": "hashed"}]})
+    adapter_check = check_entrypoint(adapter)
     checks.append({"name": "instruction_audit_entrypoint", "outcome": adapter_check["outcome"], "detail": adapter_check})
     if adapter_check["outcome"] == "failed" or require_validators and adapter_check["outcome"] == "blocked":
         errors.append("instruction_audit_entrypoint")

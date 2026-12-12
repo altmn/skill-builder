@@ -10,6 +10,8 @@ Use the instruction workspace returned by general audit or prepare one with the 
 
 Screen the inventory and add governing or referenced files the inventory missed. State the snapshot, paths and bytes, screening and claim coverage, and material exclusions. Measure exposure and impact through evaluation.
 
+Use the [audit coverage review](../references/cli.md#audit-coverage-review) to investigate instructions or helpers that can skip evidence or shorten what the reviewer receives.
+
 ## Apply the policy to claims
 
 Check for an explicitly agent-facing purpose at file or section level. Record the evidence, such as an explicit scope statement or a confirmed instruction registration that makes the section an instruction source. A retrieval link, path, filename, or format is a candidate signal. For mixed documents, keep human-facing and ambiguous sections outside pruning recommendations. Preserve the scope of active `**PRESERVE AS PROSE**` markers. Distinguish markers from examples, fenced text, and inline code. If the protected span is uncertain, preserve the potentially covered text and record the uncertainty.

@@ -97,6 +97,47 @@ class InstructionAuditTests(unittest.TestCase):
                                                       "# Evaluation\n\n" + content["study_status_line"] +
                                                       "\n\n## Scorecard\n\n" + content["scorecard"] + "\n")
 
+    def test_large_audit_preserves_late_source_and_detached_evidence(self):
+        with (self.repo / "00-earlier.bin").open("wb") as payload:
+            payload.truncate(129 * 1024 * 1024)
+        source = self.repo / "AGENTS.md"
+        source.write_bytes(b"# Agent instructions\n" + b"x" * (17 * 1024 * 1024) + b"\nUse UTF-8.\n")
+        result, workspace = self.inventory(self.repo)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        inventory = json.loads((workspace / "inventory.json").read_bytes())
+        self.assertEqual(inventory["coverage"], "complete_within_declared_exclusions")
+        self.assertIsNone(inventory["limits"]["max_file_bytes"])
+        self.assertIsNone(inventory["limits"]["max_total_bytes"])
+        rows = {row["path"]: row for row in inventory["files"]}
+        self.assertEqual(rows["00-earlier.bin"]["size_bytes"], 129 * 1024 * 1024)
+        self.assertFalse(rows["00-earlier.bin"]["text_candidate"])
+        self.assertEqual(rows["AGENTS.md"]["sha256"], hashlib.sha256(source.read_bytes()).hexdigest())
+        self.assertTrue(rows["AGENTS.md"]["text_candidate"])
+
+        review = self.add_review(workspace)
+        review["claims"][0]["source"]["lines"] = [3, 3]
+        (workspace / "review.json").write_text(json.dumps(review))
+        self.add_report(workspace)
+        with (workspace / "EVIDENCE.md").open("ab") as evidence:
+            evidence.write(b"x" * (17 * 1024 * 1024))
+            evidence.write(f"\n\n[Late instruction]({source}:3)\n".encode())
+        verified = self.validate(workspace)
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+        self.assertEqual(json.loads(verified.stdout)["outcome"], "report_validated")
+
+    def test_explicit_total_limit_surfaces_only_scoped_file_omission(self):
+        skill = self.repo / "example"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("Read the supplied text.\n")
+        result, workspace = self.inventory(skill, "--scope", "skill", "--max-total-bytes", "32")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        inventory = json.loads((workspace / "inventory.json").read_bytes())
+        self.assertEqual(inventory["coverage"], "incomplete")
+        self.assertEqual(inventory["omissions"], [])
+        gap = next(row for row in inventory["bindings"] if row.get("coverage_gap"))
+        self.assertEqual(gap["source"]["path"], "AGENTS.md")
+        self.assertEqual(gap["available_bytes"], 32 - (skill / "SKILL.md").stat().st_size)
+
     def test_evaluation_plan_renders_evidence_and_rejects_incomplete_inputs_or_markdown_edits(self):
         result, output = self.inventory(self.repo)
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -289,7 +330,7 @@ class InstructionAuditTests(unittest.TestCase):
     def test_auditing_the_checkout_containing_the_helper_writes_no_bytecode(self):
         runtime = self.repo / "auditor/scripts"
         runtime.mkdir(parents=True)
-        for name in ("skill_builder.py", "instruction_audit.py"):
+        for name in ("skill_builder.py", "instruction_audit.py", "audit_coverage.py"):
             shutil.copyfile(SCRIPT.with_name(name), runtime / name)
         before = snapshot(self.repo)
         result = subprocess.run([sys.executable, "-I", "-S", str(runtime / SCRIPT.name), "audit-agent-instructions",
@@ -616,7 +657,7 @@ class InstructionAuditTests(unittest.TestCase):
         for root, payload in ((portable, runtime), (plugin_root, plugin)):
             # Stage only text and the helper. The inventory is independent of the knowledge ZIP.
             for name, data in payload.items():
-                if name.endswith((".md", "skill_builder.py", "instruction_audit.py")):
+                if name.endswith((".md", "skill_builder.py", "instruction_audit.py", "audit_coverage.py")):
                     dest = root / name
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(data)

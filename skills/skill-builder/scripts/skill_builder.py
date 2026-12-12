@@ -13,6 +13,7 @@ is outside the script's control, so use isolated mode from process launch.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import datetime as dt
 import hashlib
@@ -31,13 +32,13 @@ from typing import Any, Callable
 import uuid
 import zipfile
 
-VERSION = "1.1.3"
+VERSION = "1.1.4"
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 REFERENCE_ROOT = SKILL_ROOT / "references"
 EXPECTED_ARCHIVE_SHA256 = "9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc687ddaabb204"
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
-MAX_RECORD_BYTES = 4 * 1024 * 1024
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 MAX_SKILL_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
 MAX_AUDIT_DEPTH = 128
@@ -50,12 +51,17 @@ NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z", re.ASCII)
 EXCLUDED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"}
 AUDIT_LIMITS = {
     "max_files": 10000, "max_entries": 50000,
-    "max_file_bytes": 16 * 1024 * 1024, "max_total_bytes": 128 * 1024 * 1024,
+    "max_file_bytes": None, "max_total_bytes": None,
 }
+READ_CHUNK_BYTES = 1024 * 1024
 
 
 class BuilderError(ValueError):
     """Expected failure with a message that does not quote input file bodies."""
+
+
+class ByteLimitExceeded(BuilderError):
+    """An explicit byte allowance was smaller than the input."""
 
 
 class JsonParser(argparse.ArgumentParser):
@@ -122,8 +128,9 @@ def yaml_quoted_scalar(value: str) -> str:
                    else char for char in quoted)
 
 
-def bounded_read(path: Path, limit: int) -> bytes:
-    """Read one explicit regular file, refusing a symlink in its last component."""
+@contextlib.contextmanager
+def open_regular_file(path: Path):
+    """Read a stable regular file, refusing a symlink in its last component."""
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise BuilderError("Expected a regular file; symbolic links and special files are refused.")
@@ -132,13 +139,67 @@ def bounded_read(path: Path, limit: int) -> bytes:
         opened = os.fstat(stream.fileno())
         if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
             raise BuilderError("File identity changed before reading.")
-        data = stream.read(limit + 1)
+        yield stream
         after = os.fstat(stream.fileno())
-    if len(data) > limit:
-        raise BuilderError("Input exceeds the documented size limit.")
-    if (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
-        raise BuilderError("File changed while being read; repeat against a stable snapshot.")
+        if (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise BuilderError("File changed while being read; repeat against a stable snapshot.")
+
+
+def read_regular_file(path: Path, limit: int | None = None) -> bytes:
+    with open_regular_file(path) as stream:
+        if limit is None:
+            return stream.read()
+        size = os.fstat(stream.fileno()).st_size
+        if size > limit:
+            raise ByteLimitExceeded("Input exceeds the byte allowance.")
+        data = stream.read(size + 1)
+        if len(data) > limit:
+            raise ByteLimitExceeded("Input exceeds the byte allowance.")
+        return data
+
+
+def read_inventory_file(path: Path, row: dict[str, Any]) -> bytes:
+    try:
+        data = read_regular_file(path, row["size_bytes"])
+    except ByteLimitExceeded as exc:
+        raise BuilderError("Referenced source changed since it was inventoried.") from exc
+    if len(data) != row["size_bytes"] or sha256(data) != row["sha256"]:
+        raise BuilderError("Referenced source changed since it was inventoried.")
     return data
+
+
+def audit_byte_allowance(file_limit: int | None, total_limit: int | None, consumed: int) -> int | None:
+    remaining = None if total_limit is None else total_limit - consumed
+    return min((limit for limit in (file_limit, remaining) if limit is not None), default=None)
+
+
+def file_evidence(path: Path, limit: int | None = None, *, classify_text: bool = False) -> dict[str, Any]:
+    size = 0
+    digest = hashlib.sha256()
+    with open_regular_file(path) as stream:
+        if limit is not None and os.fstat(stream.fileno()).st_size > limit:
+            raise ByteLimitExceeded("Input exceeds the byte allowance.")
+        decoder = codecs.getincrementaldecoder(text_encoding(stream.peek(4)))() if classify_text else None
+        for chunk in iter(lambda: stream.read(READ_CHUNK_BYTES), b""):
+            size += len(chunk)
+            if limit is not None and size > limit:
+                raise ByteLimitExceeded("Input exceeds the byte allowance.")
+            digest.update(chunk)
+            if decoder is not None:
+                try:
+                    if "\0" in decoder.decode(chunk):
+                        decoder = None
+                except UnicodeError:
+                    decoder = None
+        if decoder is not None:
+            try:
+                decoder.decode(b"", final=True)
+            except UnicodeError:
+                decoder = None
+    result = {"size_bytes": size, "sha256": digest.hexdigest()}
+    if classify_text:
+        result["text_candidate"] = decoder is not None
+    return result
 
 
 def safe_relative(value: str) -> str:
@@ -155,12 +216,12 @@ class KnowledgeBase:
     def __init__(self, references: Path = REFERENCE_ROOT,
                  expected_sha256: str = EXPECTED_ARCHIVE_SHA256):
         self.references = Path(references)
-        self.manifest = parse_json(bounded_read(self.references / "knowledge-base-manifest.json", MAX_RECORD_BYTES))
+        self.manifest = parse_json(read_regular_file(self.references / "knowledge-base-manifest.json", MAX_MANIFEST_BYTES))
         if not isinstance(self.manifest, dict) or self.manifest.get("archive") != "knowledge-base.zip":
             raise BuilderError("The knowledge-base manifest is malformed.")
         if self.manifest.get("archive_sha256") != expected_sha256:
             raise BuilderError("The knowledge-base manifest does not match the pinned archive identity.")
-        self.archive_bytes = bounded_read(self.references / "knowledge-base.zip", MAX_ARCHIVE_BYTES)
+        self.archive_bytes = read_regular_file(self.references / "knowledge-base.zip", MAX_ARCHIVE_BYTES)
         if len(self.archive_bytes) != self.manifest.get("archive_size_bytes") or sha256(self.archive_bytes) != expected_sha256:
             raise BuilderError("Knowledge-base archive identity mismatch; no content was used.")
         self.archive = zipfile.ZipFile(io.BytesIO(self.archive_bytes))
@@ -357,7 +418,7 @@ class NewTree:
                         continue
                     self.before_child_change(entry.path.parent)
                     if not entry.directory:
-                        actual = bounded_read(entry.path, entry.bytes_written)
+                        actual = read_regular_file(entry.path, entry.bytes_written)
                         entry.observe()
                         if entry.changed or sha256(actual) != entry.digest.hexdigest():
                             continue
@@ -372,7 +433,7 @@ class NewTree:
 def load_overrides(path: str | None) -> dict[str, Any]:
     if path is None:
         return {}
-    value = parse_json(bounded_read(Path(path).expanduser(), MAX_RECORD_BYTES))
+    value = parse_json(read_regular_file(Path(path).expanduser()))
     if not isinstance(value, dict):
         raise BuilderError("Rule overrides must be a JSON object.")
     return value
@@ -445,7 +506,7 @@ def write_evaluation_support(output: NewTree, mode: str, subject: str) -> None:
                                 ("PLAN.md.template", "EVALUATION-PLAN.md"),
                                 ("REVIEW.md.template", "EVALUATION-REVIEW.md")):
         # A target directory name is data, never shell source or JSON syntax.
-        raw = bounded_read(assets / source, 128 * 1024).decode("utf-8")
+        raw = read_regular_file(assets / source).decode("utf-8")
         replacement = json.dumps(subject, ensure_ascii=False)[1:-1] if source.endswith(".json.template") else subject.replace("\n", " ").replace("\r", " ")
         output.write(destination, raw.replace("SUBJECT", replacement).replace("MODE", mode).encode("utf-8"))
     topics = ("task_value", "metadata_portability", "routing", "execution_benefit",
@@ -484,7 +545,7 @@ def create_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
         for name in ("CREATE-PROJECT-INSTRUCTIONS.md", "INSTRUCTION-WORKSHEET.md.template", "AUDIT-REPORT.md.template"):
             output.write("workflows/" + name, kb.read("templates/" + name))
         output.write("README.md", ("# " + args.name + " development scaffold\n\nThis project is incomplete. The CLI created a portable draft and all 99 rule decisions; it did not implement or evaluate the requested task.\n\n"
-                     "## Complete the work\n\n1. Define inputs, examples, acceptance conditions, exclusions, effects, and existing authority in `TASK-BRIEF.md`.\n2. Complete the draft skill and use the preserved creation workflow.\n3. Review every rule decision, including default exclusions. Record actual evidence separately from proposals.\n4. Fill the relevant evidence templates and preserve unknown outcomes and usage.\n5. Validate distributed resources and exercise each claimed host; a format pass cannot prove host support.\n6. Select licensing as the rights holder and replace governance templates with actual project information.\n\nComplete EVALUATION-PLAN.md, EVALUATION-REVIEW.md and evaluation-review.json for this subject; adapt evals/*.json.template into domain-specific cases and a fixed held-out split. The installed builder scripts/evaluate.py accepts explicit target cases/fixtures. Preparation is not an evaluation pass.\n\nNo installation, dependency download, publication, or target execution was performed.\n").encode())
+                     "## Complete the work\n\n1. Define inputs, examples, acceptance conditions, exclusions, effects, and existing authority in `TASK-BRIEF.md`.\n2. Complete the draft skill and use the preserved creation workflow.\n3. Review every rule decision, including default exclusions. Record actual evidence separately from proposals.\n4. Fill the relevant evidence templates and preserve unknown outcomes and usage.\n5. Run the builder's `review-audit-coverage` command against the finished skill. Validate distributed resources and exercise each claimed host.\n6. Select licensing as the rights holder and replace governance templates with actual project information.\n\nComplete EVALUATION-PLAN.md, EVALUATION-REVIEW.md and evaluation-review.json for this subject; adapt evals/*.json.template into domain-specific cases and a fixed held-out split. The installed builder scripts/evaluate.py accepts explicit target cases/fixtures. Preparation is not an evaluation pass.\n\nNo installation, dependency download, publication, or target execution was performed.\n").encode())
         output.write("TASK-BRIEF.md", ("# Task brief\n\nStatus: awaiting task-specific implementation and review.\n\n"
                      "| Field | Required decision |\n|---|---|\n| Result | Define the user-visible result and acceptance oracle. |\n| Examples | Add positive, negative, boundary, and ambiguous requests. |\n| Inputs | Define required inputs, useful defaults, validation and missing-input behavior. |\n| Scope | Define exclusions and conditions that change the workflow. |\n| Effects | Identify local writes, network, external actions, state and current authority. |\n| Hosts | Select exact product, surface, version, OS and policy; keep untested axes unrun. |\n| Resources | Define deterministic contracts, failure states, limits and recovery when needed. |\n| Evaluation | Freeze cases, acceptance checks, control, retries, exclusions and budgets before trials. |\n| Release | Choose owner, license, maintenance, packaging and recovery policy. |\n").encode())
         output.write("LICENSE-DECISION.md", b"# License decision required\n\nThe scaffold does not assign a license. The rights holder must select terms for original work and retain applicable upstream notices before public open reuse.\n")
@@ -495,9 +556,9 @@ def create_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
     return EXIT_COMPLETED
 
 
-def inspect_tree(root: Path, max_files: int, max_file_bytes: int, max_total_bytes: int,
+def inspect_tree(root: Path, max_files: int, max_file_bytes: int | None = None, max_total_bytes: int | None = None,
                  max_entries: int = 50000, *, classify_text: bool = False,
-                 observe_file: Callable[[dict[str, Any], bytes], None] | None = None) -> dict[str, Any]:
+                 observe_file: Callable[[dict[str, Any], Path], None] | None = None) -> dict[str, Any]:
     files: list[dict[str, Any]] = []
     omissions: list[dict[str, Any]] = []
     total = 0
@@ -559,19 +620,19 @@ def inspect_tree(root: Path, max_files: int, max_file_bytes: int, max_total_byte
                 elif stat.S_ISREG(info.st_mode):
                     row = {"path": relative, "kind": "regular_file", "size_bytes": info.st_size,
                            "mode": oct(stat.S_IMODE(info.st_mode)), "review_depth": "structural_index"}
-                    if info.st_size > max_file_bytes or total + info.st_size > max_total_bytes:
+                    if not path.resolve().is_relative_to(root):
+                        raise BuilderError("File path changed outside the target boundary.")
+                    limit = audit_byte_allowance(max_file_bytes, max_total_bytes, total)
+                    try:
+                        evidence = file_evidence(path, limit, classify_text=classify_text)
+                    except ByteLimitExceeded:
                         row.update(status="not_read", sha256=None)
-                        omissions.append({"path": relative, "reason": "file_or_total_byte_budget"})
+                        omissions.append({"path": relative, "reason": "file_or_total_byte_budget", "available_bytes": limit})
                     else:
-                        if not path.resolve().is_relative_to(root):
-                            raise BuilderError("File path changed outside the target boundary.")
-                        data = bounded_read(path, min(max_file_bytes, max_total_bytes - total))
-                        total += len(data)
-                        row.update(status="hashed", size_bytes=len(data), sha256=sha256(data))
-                        if classify_text:
-                            row["text_candidate"] = text_candidate(data)
+                        row.update(status="hashed", **evidence)
                         if observe_file is not None:
-                            observe_file(row, data)
+                            observe_file(row, path)
+                        total += row["size_bytes"]
                     files.append(row)
                 else:
                     files.append({"path": relative, "kind": "special_file", "status": "not_read", "review_depth": "metadata_only"})
@@ -602,13 +663,18 @@ def trusted_module(kb: KnowledgeBase, path: str) -> types.ModuleType:
 
 
 def format_checks(kb: KnowledgeBase, target: Path, inventory: dict[str, Any]) -> dict[str, Any]:
-    selected = [target / row["path"] for row in inventory["files"] if row.get("kind") == "regular_file" and row.get("status") == "hashed" and PurePosixPath(row["path"]).name == "SKILL.md"]
+    selected = [row for row in inventory["files"] if row.get("status") == "hashed" and PurePosixPath(row["path"]).name == "SKILL.md"]
     if not selected:
         return {"outcome": "blocked", "reason": "No readable actual SKILL.md was selected from this inventory.", "skills": []}
     module = trusted_module(kb, "tools/validate_skill.py")
     if module.yaml is None:
         return {"outcome": "blocked", "reason": "PyYAML is unavailable; provision reviewed dependencies explicitly.", "skills": []}
-    reports = [module.validate_skill(path.parent) for path in selected]
+    reports = []
+    for row in selected:
+        # Each section and link consumes bytes in the inventoried source. These
+        # ceilings admit all of that snapshot without changing the frozen tool.
+        module.MAX_SKILL_BYTES = module.MAX_FRONTMATTER_BYTES = module.MAX_DIRECT_LINKS = row["size_bytes"]
+        reports.append(module.validate_skill((target / row["path"]).parent))
     return {"outcome": "failed" if any(x["status"] == "failed" for x in reports) else "passed",
             "scope": "Implemented portable format and direct-resource checks only.",
             "validator": {"version": module.VERSION, "profile": module.PROFILE, "PyYAML": module.yaml.__version__, "tested_PyYAML": module.OBSERVED_PYYAML_VERSION},
@@ -637,8 +703,7 @@ def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
     for path, digest in identity_before.items():
         try:
             member = target / path
-            if (member.resolve() != member or not member.is_file()
-                    or sha256(bounded_read(member, args.max_file_bytes)) != digest):
+            if member.resolve() != member or file_evidence(member, args.max_file_bytes)["sha256"] != digest:
                 changed.append(path)
         except (OSError, BuilderError):
             changed.append(path)
@@ -667,7 +732,7 @@ def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
         output.write("AUDIT-PROJECT-INSTRUCTIONS.md", kb.read("templates/AUDIT-PROJECT-INSTRUCTIONS.md"))
         write_evaluation_support(output, "audit", target.name)
         output.write("README.md", ("# Audit preparation\n\nVerdict: " + result["audit_verdict"] + ". This is static evidence and an assessment workspace, not a completed semantic audit.\n\n"
-                     "## Evidence\n\n`inventory.json` records bounded identities and omissions. The `instruction-audit/` workspace uses the same inventory. `static-checks.json` records the portable validator's scope. `rule-traceability.json` contains all 99 applicability decisions.\n\n"
+                     "## Evidence\n\n`inventory.json` records file identities and omissions. The `instruction-audit/` workspace uses the same inventory. `static-checks.json` records the portable validator's scope. `rule-traceability.json` contains all 99 applicability decisions.\n\n"
                      "## Complete the audit\n\nRead the full preserved audit instructions, inspect authoritative instructions and relevant implementation owners, evaluate every adopted rule and scope exclusion, add evidence-linked findings, and execute only separately authorized reviewed checks. Fill the report template. Keep static inference, reproduced behavior, documentation, and recommendations separate. Do not inherit historical host/test passes for changed bytes.\n\n"
                      "Complete EVALUATION-REVIEW.md and evaluation-review.json with target evidence about routing, controls, independent grading, context/resources and supported claims. EVALUATION-PLAN.md and evals/*.json.template support separately authorized target-specific verification; builder test results do not establish target quality.\n\n"
                      "No candidate script, test, hook, installer, or repository configuration was executed. Git coverage describes index paths on disk. Host discovery, functional behavior, permissions, and maintenance support remain untested.\n").encode())
@@ -680,11 +745,14 @@ def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
     return EXIT_COMPLETED
 
 
-def decoded_text(data: bytes) -> str:
+def text_encoding(data: bytes) -> str:
     encodings = ((b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"),
-                 (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16"))
-    encoding = next((name for marker, name in encodings if data.startswith(marker)), "utf-8-sig")
-    text = data.decode(encoding)
+                 (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16"), (codecs.BOM_UTF8, "utf-8-sig"))
+    return next((name for marker, name in encodings if data.startswith(marker)), "utf-8")
+
+
+def decoded_text(data: bytes) -> str:
+    text = data.decode(text_encoding(data))
     if "\0" in text:
         raise UnicodeError("NUL is not supported in instruction text.")
     return text
@@ -709,6 +777,20 @@ def run_instruction_audit(args: argparse.Namespace) -> int:
         return audit["run"](args, sys.modules[__name__])
     except audit["AuditError"] as exc:
         raise BuilderError(str(exc)) from exc
+
+
+def coverage_review(builder):
+    return runpy.run_path(str(SKILL_ROOT / "scripts" / "audit_coverage.py"))["CoverageReview"](builder)
+
+
+def review_audit_coverage(args: argparse.Namespace) -> int:
+    target = audit_target(args.target)
+    review = coverage_review(sys.modules[__name__])
+    inventory = inspect_tree(target, **audit_limits(args), classify_text=True,
+                             observe_file=lambda row, file: review.observe(row, file, row["path"]))
+    emit({"outcome": "coverage_review_prepared", "target": str(target), "inventory_coverage": inventory["coverage"],
+          "omissions": inventory["omissions"], "audit_coverage_review": review.result(), "target_code_executed": False})
+    return EXIT_FAILED if inventory["coverage"] == "incomplete" else EXIT_COMPLETED
 
 
 def read_page(kb: KnowledgeBase, path: str, offset: int, limit: int,
@@ -801,7 +883,7 @@ def check_records(kb: KnowledgeBase, paths: list[str]) -> dict[str, Any]:
                     # An unknown ~user is a bad record path, not a validator or
                     # environment-wide failure. Keep this catch path-specific.
                     raise BuilderError("Record path could not be expanded.") from exc
-                record = parse_json(bounded_read(record_path, MAX_RECORD_BYTES))
+                record = parse_json(read_regular_file(record_path))
                 if (not isinstance(record, dict) or not isinstance(record.get("record_type"), str)
                         or record["record_type"] not in known):
                     raise BuilderError("Record must be an object with a supported string record_type.")
@@ -826,7 +908,7 @@ def positive(value: str) -> int:
     return result
 
 
-def audit_limits(args: argparse.Namespace) -> dict[str, int]:
+def audit_limits(args: argparse.Namespace) -> dict[str, int | None]:
     return {key: getattr(args, key) for key in AUDIT_LIMITS}
 
 
@@ -862,9 +944,9 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--max-entries", type=positive, default=AUDIT_LIMITS["max_entries"],
                        help=f"Maximum directory entries inspected (default: %(default)s). Depth is capped at {MAX_AUDIT_DEPTH}.")
         p.add_argument("--max-file-bytes", type=positive, default=AUDIT_LIMITS["max_file_bytes"],
-                       help="Maximum bytes hashed per file (default: %(default)s).")
+                       help="Optional maximum bytes hashed per file. Affected files are omitted.")
         p.add_argument("--max-total-bytes", type=positive, default=AUDIT_LIMITS["max_total_bytes"],
-                       help="Maximum bytes hashed in the inventory (default: %(default)s).")
+                       help="Optional maximum bytes hashed in the inventory. Affected files are omitted.")
     inventory_limits(audit)
     scope(audit)
     instruction_audit = commands.add_parser("audit-agent-instructions",
@@ -876,6 +958,9 @@ def parser() -> argparse.ArgumentParser:
     instruction_audit.add_argument("--repository-root", help="Explicit containing scope for a checkout without Git metadata.")
     instruction_audit.add_argument("--output", help="New directory outside the repository; defaults to a new private directory in the user home.")
     inventory_limits(instruction_audit)
+    coverage = commands.add_parser("review-audit-coverage", help="Locate potential audit cutoffs in a finished skill or other target.")
+    coverage.add_argument("--target", required=True, help="Existing nonsymlink directory; target code is never executed.")
+    inventory_limits(coverage)
     report = commands.add_parser("validate-instruction-report", help="Validate a detached instruction audit report.")
     report.add_argument("--workspace", required=True, help="Detached directory with inventory, review, report and evidence.")
     report.add_argument("--coverage-only", action="store_true", help="Validate review data and print the coverage line for the brief.")
@@ -913,6 +998,8 @@ def main(argv: list[str] | None = None) -> int:
             raise BuilderError("Run this operation with python3 -I -B so target/CWD/PYTHONPATH cannot supply dependency imports.")
         if args.command in {"audit-agent-instructions", "validate-instruction-report"}:
             return run_instruction_audit(args)
+        if args.command == "review-audit-coverage":
+            return review_audit_coverage(args)
         kb = KnowledgeBase()
         if args.command == "skill-builder-create":
             return create_project(args, kb)

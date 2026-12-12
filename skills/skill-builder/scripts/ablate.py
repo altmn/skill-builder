@@ -21,7 +21,7 @@ MAX_COPY_BYTES = 128 * 1024 * 1024
 def blind(plan_path, observation_path, output, conditions=()):
     plan, observations = evaluation.read_json(plan_path), evaluation.read_json(observation_path)
     root = Path(observation_path).absolute().parent
-    plan_raw = evaluation.builder.bounded_read(Path(plan_path), 16 * 1024 * 1024)
+    plan_raw = evaluation.builder.read_regular_file(Path(plan_path))
     summary = evaluation.summarize(plan, observations, root, evaluation.builder.sha256(plan_raw))
     selected = list(conditions) if conditions else list(plan.get("variants", {}))
     require(selected and len(selected) == len(set(selected))
@@ -70,7 +70,7 @@ def blind(plan_path, observation_path, output, conditions=()):
         tree.write("pairs.json", public_raw)
         key = {"schema_version": "1.0.0", "record_type": "skill-builder-blind-key",
                "plan_sha256": evaluation.builder.sha256(plan_raw),
-               "observations_sha256": evaluation.builder.sha256(evaluation.builder.bounded_read(Path(observation_path), 16 * 1024 * 1024)),
+               "observations_sha256": evaluation.builder.file_evidence(Path(observation_path))["sha256"],
                "pairs_sha256": evaluation.builder.sha256(public_raw), "panel_outcome": summary["outcome"],
                "invariant_failures": summary["observed_invariant_failures"], "pairs": private}
         key_raw = evaluation.builder.json_bytes(key)
@@ -87,8 +87,8 @@ def score(key_path, judgments_path):
     key, record = evaluation.read_json(key_path), evaluation.read_json(judgments_path)
     require(isinstance(key, dict) and key.get("record_type") == "skill-builder-blind-key"
             and key.get("panel_outcome") in {"completed", "incomplete", "failed"}, "Invalid blind key.")
-    require(isinstance(record, dict) and record.get("key_sha256") == evaluation.builder.sha256(
-            evaluation.builder.bounded_read(Path(key_path), 16 * 1024 * 1024)), "Judgments identify another blind key.")
+    require(isinstance(record, dict) and record.get("key_sha256") == evaluation.builder.file_evidence(Path(key_path))["sha256"],
+            "Judgments identify another blind key.")
     require(isinstance(record.get("grader"), str) and record["grader"].strip()
             and "REPLACE:" not in record["grader"], "Identify the independent calibrated grader.")
     evaluation.evidence(Path(judgments_path).absolute().parent, record.get("calibration"))
