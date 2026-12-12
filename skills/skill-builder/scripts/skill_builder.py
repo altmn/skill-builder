@@ -714,11 +714,15 @@ def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
         result["static_checks"] = "failed"
     inventory["changed_during_check"] = changed
     inventory_data = json_bytes(inventory)
+    checks_data = json_bytes(checks)
+    selection_data = json_bytes(selection)
+    result["evidence_sha256"] = {"inventory.json": sha256(inventory_data), "static-checks.json": sha256(checks_data),
+                                 "rule-selection.json": sha256(selection_data)}
     with NewTree(destination) as output:
         output.write("inventory.json", inventory_data)
         output.write(result["instruction_workspace"] + "/inventory.json", inventory_data)
-        output.write("static-checks.json", json_bytes(checks))
-        output.write("rule-selection.json", json_bytes(selection))
+        output.write("static-checks.json", checks_data)
+        output.write("rule-selection.json", selection_data)
         output.write("rule-traceability.json", json_bytes(traceability(selection, target.name)))
         output.write("source-identity.json", json_bytes(source_identity(kb)))
         output.write("summary.json", json_bytes(result))

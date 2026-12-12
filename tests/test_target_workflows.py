@@ -201,14 +201,50 @@ class TargetWorkflowTests(unittest.TestCase):
                 item["verification"].update(method="manual", outcome="not_applicable")
         self.write("audit/rule-traceability.json", ledger)
         self.write("audit/AUDIT-REPORT.md", "# Audit report\n\nAudit coverage complete for the declared scope (2 files assessed).\n\n"
-                   "[Files](audit-coverage.json) · [Rules](rule-traceability.json) · [Instructions](instruction-audit/REPORT.md)\n")
+                   "[Files](audit-coverage.json) · [Rules](rule-traceability.json) · [Static](static-checks.json) · "
+                   "[Instructions](instruction-audit/REPORT.md)\n")
+        result = self.cli(script, "validate-audit-report", "--workspace", output)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(b"Missing evidence-linked finding for failed rule", result.stdout)
+        coverage["findings"] = [{"source": {"path": late.name, "lines": [502, 502]},
+                                 "observation": "The final observation is visible in the linked record.",
+                                 "rules": [item["rule_id"] for item in ledger["records"] if item["decision"] == "adopted"]}]
+        self.write("audit/audit-coverage.json", coverage)
         result = self.cli(script, "validate-audit-report", "--workspace", output)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)["outcome"], "audit_report_validated")
+        adopted = next(item for item in ledger["records"] if item["decision"] == "adopted")
+        evidence = adopted["evidence"][0]
+        evidence["ref"] = "absent.md"
+        self.write("audit/rule-traceability.json", ledger)
+        result = self.cli(script, "validate-audit-report", "--workspace", output)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn(b"Rule evidence is outside the verified inventory", result.stdout)
+        evidence["ref"] = "SKILL.md"
+        self.write("audit/rule-traceability.json", ledger)
         late.unlink()
         result = self.cli(script, "validate-audit-report", "--workspace", output)
         self.assertEqual(result.returncode, 2, result.stdout)
         self.assertIn(b"z-evidence.txt", result.stdout)
+
+    def test_general_finalizer_rejects_blocked_and_deleted_static_evidence(self):
+        subject = self.subject()
+        script = SKILL / "scripts/skill_builder.py"
+        output = self.root / "audit"
+        preparation = subprocess.run([sys.executable, "-I", "-B", "-S", str(script), "skill-builder-audit",
+                                      "--target", str(subject), "--profile", "instruction", "--output", str(output)],
+                                     capture_output=True, timeout=45)
+        self.assertEqual(preparation.returncode, 2, preparation.stdout + preparation.stderr)
+        self.assertEqual(json.loads(preparation.stdout)["static_checks"], "blocked")
+        raw = (output / "inventory.json").read_bytes()
+        self.write("audit/instruction-audit/review.json", {"inventory_sha256": hashlib.sha256(raw).hexdigest()})
+        blocked = self.cli(script, "validate-audit-report", "--workspace", output)
+        self.assertEqual(blocked.returncode, 1, blocked.stdout)
+        self.assertIn(b"Portable format checks are unfinished", blocked.stdout)
+        (output / "static-checks.json").unlink()
+        missing = self.cli(script, "validate-audit-report", "--workspace", output)
+        self.assertEqual(missing.returncode, 2, missing.stdout)
+        self.assertIn(b"Missing or unsupported audit evidence: static-checks.json", missing.stdout)
 
     def test_installed_runtime_without_repository_tools_prepares_another_skills_panel(self):
         installed = self.root / "installed skill"

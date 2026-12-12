@@ -1029,10 +1029,19 @@ def validate_general_report(workspace, builder):
     require(not workspace.is_relative_to(review.root), "Audit report must be outside the audited repository.")
 
     def artifact(name):
-        return builder.read_regular_file(workspace / name)
+        member = workspace / builder.safe_relative(name)
+        require(member.resolve() == member and member.is_file(), f"Missing or unsupported audit evidence: {name}.")
+        return builder.read_regular_file(member)
 
-    require(builder.sha256(artifact("inventory.json")) == review.inventory_sha256,
+    inputs = {name: artifact(name) for name in ("inventory.json", "static-checks.json", "rule-selection.json")}
+    actual_hashes = {name: builder.sha256(raw) for name, raw in inputs.items()}
+    require(actual_hashes["inventory.json"] == review.inventory_sha256,
             "The general and instruction audit inventories must match.")
+    preparation = object_value(builder.parse_json(artifact("summary.json")), "audit preparation summary")
+    require(preparation.get("evidence_sha256") == actual_hashes, "Audit preparation evidence changed. Refresh the workspace.")
+    checks = object_value(builder.parse_json(inputs["static-checks.json"]), "static checks")
+    if checks.get("outcome") not in {"passed", "failed"}:
+        return incomplete(builder, ["Portable format checks are unfinished. " + str(checks.get("reason", ""))])
     instruction_coverage = review.validate_evidence()
     if review.coverage_status != "complete":
         return incomplete(builder, review.gaps)
@@ -1052,8 +1061,33 @@ def validate_general_report(workspace, builder):
                 and nonblank(item.get("evidence")), f"File review needs a unique inventoried identity and review evidence: {path}.")
     gaps.extend(f"Missing functional or scope assessment: {path}" for path in sorted(remaining))
 
+    def verify_rule_reference(entry):
+        reference = entry["ref"]
+        detached = reference.startswith("workspace:")
+        path, sep, position = reference.removeprefix("workspace:").rpartition(":")
+        if not sep or not position.isascii() or not position.isdecimal():
+            path, position = reference.removeprefix("workspace:"), None
+        if detached:
+            data = artifact(path)
+            digest = builder.sha256(data)
+            if position is not None:
+                require(1 <= int(position) <= len(builder.decoded_text(data).splitlines()),
+                        f"Audit evidence line is missing: {reference}.")
+        else:
+            row = review.sources.get(builder.safe_relative(path))
+            require(row and row["status"] == "hashed", f"Rule evidence is outside the verified inventory: {reference}.")
+            digest = row["sha256"]
+            if position is not None:
+                review.reference(source(path, lines=[int(position)] * 2))
+        require(entry.get("sha256") in (None, digest), f"Rule evidence hash differs: {reference}.")
+
     ledger = object_value(builder.parse_json(artifact("rule-traceability.json")), "rule ledger")
-    expected = {row["id"] for row in builder.KnowledgeBase().json("catalogs/requirements.json")["rules"]}
+    selection = object_value(builder.parse_json(inputs["rule-selection.json"]), "prepared rule selection")
+    catalog = {row["id"]: row for row in builder.KnowledgeBase().json("catalogs/requirements.json")["rules"]}
+    prepared = {row["rule_id"]: row["decision"] for row in selection["rules"]}
+    require(prepared.keys() == catalog.keys(), "The prepared rule selection must match the canonical rule catalog.")
+    expected = set(catalog)
+    failed_rules = set()
     for item in array_value(ledger.get("records"), "rule ledger records"):
         item = object_value(item, "rule ledger record")
         rule = item.get("rule_id")
@@ -1064,6 +1098,8 @@ def validate_general_report(workspace, builder):
         if (item.get("decision") == "not_applicable" and outcome == "not_applicable"
                 and nonblank(item.get("reason")) and nonblank(verification.get("procedure"))
                 and verification.get("method") in {"automated", "manual", "mixed"}):
+            if prepared[rule] == "adopted" and catalog[rule]["strength"] == "required":
+                gaps.append(f"Required rule needs evidence or a revised scope and inventory: {rule}")
             continue
         evidence = array_value(item.get("evidence"), "rule evidence")
         if (item.get("decision") != "adopted" or outcome not in {"passed", "failed"}
@@ -1072,7 +1108,21 @@ def validate_general_report(workspace, builder):
                 or not all(isinstance(entry, dict) and nonblank(entry.get("ref")) and nonblank(entry.get("scope"))
                            for entry in evidence)):
             gaps.append(f"Rule assessment unfinished: {rule}")
+            continue
+        for entry in evidence:
+            verify_rule_reference(entry)
+        if outcome == "failed":
+            failed_rules.add(rule)
     gaps.extend(f"Missing rule assessment: {rule}" for rule in sorted(expected))
+    findings_rules = set()
+    for finding in array_value(coverage.get("findings", []), "audit findings"):
+        finding = object_value(finding, "audit finding")
+        require(nonblank(finding.get("observation")), "Record what was observed for each audit finding.")
+        review.reference(finding.get("source"), positioned=True)
+        rules = array_value(finding.get("rules"), "finding rules")
+        require(all(isinstance(rule, str) and rule in catalog for rule in rules), "An audit finding cites an unknown rule.")
+        findings_rules.update(rules)
+    gaps.extend(f"Missing evidence-linked finding for failed rule: {rule}" for rule in sorted(failed_rules - findings_rules))
     if gaps:
         return incomplete(builder, gaps)
 
@@ -1080,8 +1130,8 @@ def validate_general_report(workspace, builder):
     report = artifact("AUDIT-REPORT.md").decode("utf-8")
     require(summary in report.splitlines(), "The audit report must include the verified coverage statement. " + summary)
     links = {unquote(angle or bare) for angle, bare in LOCAL_LINK.findall(report)}
-    require({"audit-coverage.json", "rule-traceability.json", "instruction-audit/REPORT.md"} <= links,
-            "The audit report must link the file and rule evidence and the validated instruction report.")
+    require({"audit-coverage.json", "rule-traceability.json", "static-checks.json", "instruction-audit/REPORT.md"} <= links,
+            "The audit report must link file, rule and static evidence and the validated instruction report.")
     review.verify_snapshot()
     builder.emit({"outcome": "audit_report_validated", "coverage_status": "complete", "coverage_line": summary,
                   "inventory_sha256": review.inventory_sha256})
