@@ -6,12 +6,10 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
-import threading
 from urllib.parse import unquote
 import uuid
 
 
-INDEX_BYTES = 16 * 1024 * 1024
 GIT_TIMEOUT = 15
 MARKETPLACES = {".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json"}
 GOVERNING_FILES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", ".claude/CLAUDE.md")
@@ -94,25 +92,17 @@ def git_command(root):
 
 
 def index_bytes(cmd, env):
-    with subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as process:
-        deadline = threading.Timer(GIT_TIMEOUT, process.kill)
-        deadline.start()
-        try:
-            raw = process.stdout.read(INDEX_BYTES + 1)
-            if len(raw) > INDEX_BYTES:
-                process.kill()
-            return raw if process.wait() == 0 and len(raw) <= INDEX_BYTES else None
-        except BaseException:
-            process.kill()
-            raise
-        finally:
-            deadline.cancel()
-            deadline.join()
+    result = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
+    return result.stdout if result.returncode == 0 else None
 
 
 def nul_paths(raw):
     return [os.fsdecode(path) for path in raw.rstrip(b"\0").split(b"\0") if path]
+
+
+def material_omission(row):
+    return row["reason"] != DECLARED_EXCLUSION and (row["git_status"] != "ignored" or "available_bytes" in row)
 
 
 def git_coverage(root, target, git_root, inventory, max_entries):
@@ -137,7 +127,7 @@ def git_coverage(root, target, git_root, inventory, max_entries):
             if len(tracked) > max_entries:
                 return result, {}, set()
         head = index_bytes([*cmd, "rev-parse", "--verify", "HEAD"], env)
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return result, {}, set()
     if head is not None and re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?\n", head):
         result["head"] = head.decode("ascii").strip()
@@ -162,15 +152,14 @@ def git_coverage(root, target, git_root, inventory, max_entries):
     if not payload:
         result["ignore_status"] = "complete"
         return result, tracked, set()
-    if len(payload) <= INDEX_BYTES:
-        try:
-            ignored = subprocess.run([*cmd, "check-ignore", "-z", "--stdin"], env=env, input=payload,
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
-            if ignored.returncode in (0, 1):
-                result["ignore_status"] = "complete"
-                return result, tracked, {path.removeprefix("./") for path in nul_paths(ignored.stdout)}
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+    try:
+        ignored = subprocess.run([*cmd, "check-ignore", "-z", "--stdin"], env=env, input=payload,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
+        if ignored.returncode in (0, 1):
+            result["ignore_status"] = "complete"
+            return result, tracked, {path.removeprefix("./") for path in nul_paths(ignored.stdout)}
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     return result, tracked, set()
 
 
@@ -213,9 +202,12 @@ class BindingDiscovery:
         self.frozen = []
         self.catalogs = {}
 
-    def __call__(self, row, data):
+    def __call__(self, row, file):
         path = (self.prefix / row["path"]).as_posix()
-        if path not in MARKETPLACES and not (path.endswith(".json") and b'"evaluation-snapshot"' in data):
+        if not path.endswith(".json"):
+            return
+        data = self.builder.read_inventory_file(file, row)
+        if path not in MARKETPLACES and b'"evaluation-snapshot"' not in data:
             return
         try:
             value = self.builder.parse_json(data)
@@ -292,13 +284,14 @@ def projection_binding(registrar, row, original, *, role):
 class ScopedResources:
     """Probe explicit repo-local paths without extending the primary tree walk."""
 
-    def __init__(self, root, builder, inventory):
+    def __init__(self, root, builder, inventory, coverage):
         self.root = root
         self.builder = builder
+        self.coverage = coverage
         self.limits = inventory["limits"]
         self.files_left = self.limits["max_files"] - inventory["files_recorded"]
         self.entries_left = self.limits["max_entries"] - inventory["entries_seen"]
-        self.bytes_left = self.limits["max_total_bytes"] - inventory["bytes_hashed"]
+        self.bytes_read = inventory["bytes_hashed"]
         self.rows = {}
         self.probed = {}
         self.unavailable = set()
@@ -315,16 +308,22 @@ class ScopedResources:
             require(member.resolve() == member, "Scoped path traverses a symbolic link.")
             member.lstat()
             require(self.files_left > 0, "Scoped file budget exhausted.")
-            data = self.builder.bounded_read(member, min(self.bytes_left, self.limits["max_file_bytes"]))
+            limit = self.builder.audit_byte_allowance(self.limits["max_file_bytes"], self.limits["max_total_bytes"],
+                                                       self.bytes_read)
+            evidence = self.builder.file_evidence(member, limit, classify_text=True)
+            row = {"repo_path": path, "status": "hashed", "role": role, **evidence}
+            data = self.builder.read_inventory_file(member, row) if role in {"marketplace", "plugin_manifest"} else None
+            self.coverage.observe(row, member, path)
             self.files_left -= 1
-            self.bytes_left -= len(data)
-            row = {"repo_path": path, "status": "hashed", "size_bytes": len(data),
-                   "sha256": self.builder.sha256(data), "text_candidate": self.builder.text_candidate(data),
-                   "role": role}
+            self.bytes_read += row["size_bytes"]
             self.rows[path] = row
-            result = row, data if role in {"marketplace", "plugin_manifest"} else None
+            result = row, data
         except (FileNotFoundError, NotADirectoryError):
             pass
+        except self.builder.ByteLimitExceeded:
+            self.unavailable.add(path)
+            self.bindings.append(binding(registrar, source(path), role, reason="Scoped file exceeds the audit byte allowance.",
+                                         available_bytes=limit, coverage_gap="file_or_total_byte_budget"))
         except (OSError, RuntimeError, AuditError, self.builder.BuilderError):
             self.unavailable.add(path)
             self.bindings.append(binding(registrar, source(path), role,
@@ -432,7 +431,13 @@ def audit_inputs(target, builder, *, scope="auto", repository_root=None, general
 def inventory_for_target(target, builder, inputs, limits):
     scope, repository, git_root, boundary = inputs
     discover = BindingDiscovery(target, repository, builder)
-    inventory = builder.inspect_tree(target, **limits, classify_text=True, observe_file=discover)
+    coverage = builder.coverage_review(builder)
+
+    def observe(row, file):
+        discover(row, file)
+        coverage.observe(row, file, (discover.prefix / row["path"]).as_posix())
+
+    inventory = builder.inspect_tree(target, **limits, classify_text=True, observe_file=observe)
     for row in [*inventory["files"], *inventory["omissions"]]:
         row["repo_path"] = (discover.prefix / row["path"]).as_posix()
     git, tracked, ignored = git_coverage(repository, target, git_root, inventory, limits["max_entries"])
@@ -447,12 +452,14 @@ def inventory_for_target(target, builder, inputs, limits):
         row.setdefault("reachability", "unknown")
         row.setdefault("role", "unclassified")
     ancestors = [p for p in target.parents if p.is_relative_to(repository)] if scope == "skill" else ()
-    scoped = ScopedResources(repository, builder, inventory)
+    scoped = ScopedResources(repository, builder, inventory, coverage)
     if ancestors:
         scoped.discover(discover.prefix, reversed(ancestors), rows)
+    if any(row.get("coverage_gap") for row in scoped.bindings):
+        inventory["coverage"] = "incomplete"
     inventory.update(scope=scope, repository_root=str(repository), output_boundary=str(boundary), git=git,
                      tracked_git_coverage=git["status"], bindings=[*bindings, *scoped.bindings],
-                     scoped_sources=list(scoped.rows.values()),
+                     scoped_sources=list(scoped.rows.values()), audit_coverage_review=coverage.result(),
                      governing_directories=[str(p) for p in reversed(ancestors)], audience_review="not_run",
                      claim_review_version=CLAIM_REVIEW_VERSION, evaluation_plan_version=EVALUATION_PLAN_VERSION)
     return inventory
@@ -471,8 +478,7 @@ def prepare(args, builder):
     builder.emit({"outcome": "instruction_inventory_prepared", "output": str(destination), "scope": inventory["scope"],
                   "inventory": "inventory.json", "coverage": inventory["coverage"], "tracked_coverage": tracked,
                   "audience_review": "not_run", "target_code_executed": False})
-    material_gap = any(row["reason"] != DECLARED_EXCLUSION and row["git_status"] != "ignored"
-                       for row in inventory["omissions"])
+    material_gap = any(map(material_omission, inventory["omissions"])) or any(row.get("coverage_gap") for row in inventory["bindings"])
     return builder.EXIT_FAILED if tracked == "incomplete" or material_gap else builder.EXIT_COMPLETED
 
 
@@ -509,9 +515,10 @@ class ReportReview:
                           for path, row in self.rows.items())
             require(counted == git["hashed_tracked_paths"] and counted + len(gaps) == git["tracked_paths"] and
                     (git["status"] == "incomplete") == bool(gaps), "Tracked coverage totals do not agree.")
-        filesystem_gap = any(row["reason"] != DECLARED_EXCLUSION for row in self.inventory["omissions"])
-        require((self.inventory["coverage"] == "incomplete") == filesystem_gap,
-                "Filesystem coverage does not agree with its omissions.")
+        inventory_gap = (any(row["reason"] != DECLARED_EXCLUSION for row in self.inventory["omissions"])
+                         or any(row.get("coverage_gap") for row in self.bindings))
+        require((self.inventory["coverage"] == "incomplete") == inventory_gap,
+                "Inventory coverage does not agree with its omissions and scoped gaps.")
         target = builder.audit_target(self.inventory["target"])
         require(target.is_relative_to(self.root), "Inventory target is outside its repository boundary.")
         self.scoped = set()
@@ -547,7 +554,7 @@ class ReportReview:
         member = self.workspace / path
         require(member.resolve() == member, "Report artifact paths must not traverse symbolic links.")
         require(member.is_file(), f"Missing required report artifact {path}.")
-        return self.builder.bounded_read(member, INDEX_BYTES)
+        return self.builder.read_regular_file(member)
 
     def read_source(self, path):
         if path not in self.source_bytes:
@@ -557,10 +564,14 @@ class ReportReview:
             require(file.resolve() == file and file.is_file(),
                     f"Source reference {path} is missing or traverses a symbolic link.")
             limits = self.inventory["limits"]
-            remaining = limits["max_total_bytes"] - self.read_bytes_total
-            data = self.builder.bounded_read(file, min(remaining, limits["max_file_bytes"]))
-            require(len(data) == row.get("size_bytes") and self.builder.sha256(data) == row.get("sha256"),
-                    f"Referenced source changed since it was inventoried: {path}.")
+            allowance = self.builder.audit_byte_allowance(limits["max_file_bytes"], limits["max_total_bytes"], self.read_bytes_total)
+            size = row.get("size_bytes")
+            require(type(size) is int and size >= 0, f"Source reference {path} requires an inventoried byte size.")
+            require(allowance is None or size <= allowance, f"Source {path} exceeds the audit byte allowance.")
+            try:
+                data = self.builder.read_inventory_file(file, row)
+            except self.builder.BuilderError as exc:
+                raise AuditError(f"Could not verify referenced source {path}: {exc}") from exc
             self.source_bytes[path] = data
             self.read_bytes_total += len(data)
         return self.source_bytes[path]
@@ -700,8 +711,7 @@ class ReportReview:
         require(status != "complete" or required <= screened and not unresolved_binding
                 and self.inventory["git"]["status"] != "incomplete"
                 and not self.inventory.get("changed_during_check")
-                and all(row["reason"] == DECLARED_EXCLUSION or row["git_status"] == "ignored"
-                        for row in self.inventory["omissions"]),
+                and not any(map(material_omission, self.inventory["omissions"])),
                 "Active coverage gaps prevent a complete instruction review.")
         sections = self.review_sections(screened, status == "complete") if self.section_review else {}
         claims = array_value(self.review.get("claims"), "claims")

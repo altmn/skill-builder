@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.4 — 2026-12-12
+
+- Removed default per-file and aggregate audit byte caps. Explicit byte overrides report omitted evidence and incomplete coverage.
+- Validate complete skill entrypoints, direct links, cited sources, and detached report artifacts beyond the old size thresholds.
+- Locate likely coverage cutoffs in both audit workflows and when validating a finished skill during create.
+
 ## 1.1.3 — 2026-12-11
 
 - Required section-level evidence for complete instruction reviews and marker citations for protected claims.

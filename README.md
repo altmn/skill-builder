@@ -118,11 +118,11 @@ Use the [installation guide](docs/getting-started.md). Choose the package by pur
 
 | Package | Use it for |
 | --- | --- |
-| [Standalone skill ZIP](https://github.com/altmn/skill-builder/releases/download/v1.1.3/skill-builder-1.1.3.zip) | A host that loads a skill folder; copy only the complete runtime folder |
-| [OpenAI plugin ZIP](https://github.com/altmn/skill-builder/releases/download/v1.1.3/skill-builder-1.1.3-plugin.zip) | A compatible desktop plugin import; local execution is required |
-| [Source ZIP](https://github.com/altmn/skill-builder/releases/download/v1.1.3/skill-builder-1.1.3-source.zip) | Inspecting, developing, and testing this repository; not a plugin import |
+| [Standalone skill ZIP](https://github.com/altmn/skill-builder/releases/download/v1.1.4/skill-builder-1.1.4.zip) | A host that loads a skill folder; copy only the complete runtime folder |
+| [OpenAI plugin ZIP](https://github.com/altmn/skill-builder/releases/download/v1.1.4/skill-builder-1.1.4-plugin.zip) | A compatible desktop plugin import; local execution is required |
+| [Source ZIP](https://github.com/altmn/skill-builder/releases/download/v1.1.4/skill-builder-1.1.4-source.zip) | Inspecting, developing, and testing this repository; not a plugin import |
 
-These are the **1.1.3** release assets. Use the release checksums to verify them. GitHub also produces its own source archive for the tag. This project does not claim an approved OpenAI directory listing or a universal browser ZIP importer. [Release notes](docs/releases/1.1.3.md) · [Checksums and receipts](https://github.com/altmn/skill-builder/releases/tag/v1.1.3)
+These are the **1.1.4** release assets. Use the release checksums to verify them. GitHub also produces its own source archive for the tag. This project does not claim an approved OpenAI directory listing or a universal browser ZIP importer. [Release notes](docs/releases/1.1.4.md) · [Checksums and receipts](https://github.com/altmn/skill-builder/releases/tag/v1.1.4)
 
 ---
 

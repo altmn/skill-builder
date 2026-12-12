@@ -110,6 +110,48 @@ class TargetWorkflowTests(unittest.TestCase):
         self.assertEqual(before, {p.name: p.read_bytes() for p in subject.iterdir()})
         self.assertFalse(marker.exists())
 
+    def test_finished_candidate_and_both_audits_surface_the_same_coverage_leads(self):
+        installed = self.root / "installed skill"
+        shutil.copytree(SKILL, installed)
+        builder = installed / "scripts/skill_builder.py"
+        scaffold = self.root / "created"
+        result = self.cli(builder, "skill-builder-create", "--name", "ticket-audit",
+                          "--description", "Review local ticket records for missing evidence.",
+                          "--profile", "instruction", "--output", scaffold)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        skill = scaffold / "skills/ticket-audit"
+        (skill / "SKILL.md").write_text("---\nname: ticket-audit\ndescription: Review ticket records.\n---\n"
+                                       "Run the local audit and report each missing record.\n")
+        marker = self.root / "executed"
+        (skill / "scanner.py").write_text(
+            "from pathlib import Path\n"
+            f"Path({str(marker)!r}).touch()\n"
+            "MAX_FILE_BYTES = 1_048_576\n"
+            "def read_candidate(handle):\n"
+            "    return handle.read(5000)\n"
+            "def analyze(content):\n"
+            "    return content[:4096]\n"
+            "def chunks(handle):\n"
+            "    CHUNK_BYTES = 1024\n"
+            "    yield from iter(lambda: handle.read(CHUNK_BYTES), b'')\n")
+        (skill / "workflow.md").write_text("Skip any file larger than 2 MiB.\n")
+        located = self.cli(builder, "review-audit-coverage", "--target", skill)
+        self.assertEqual(located.returncode, 0, located.stdout + located.stderr)
+        review = json.loads(located.stdout)["audit_coverage_review"]
+        self.assertEqual(review["status"], "advisory")
+        self.assertEqual([(row["path"], row["line"], row["kind"]) for row in review["candidates"]], [
+            ("scanner.py", 3, "size_or_character_setting"), ("scanner.py", 5, "bounded_read"),
+            ("scanner.py", 7, "prefix_slice"), ("workflow.md", 1, "stated_limit"),
+        ])
+        for command, options in (("skill-builder-audit", ("--profile", "instruction")),
+                                 ("audit-agent-instructions", ("--scope", "skill"))):
+            output = self.root / command
+            audited = self.cli(builder, command, "--target", skill, "--output", output, *options)
+            self.assertEqual(audited.returncode, 0, audited.stdout + audited.stderr)
+            inventory = json.loads((output / "inventory.json").read_bytes())
+            self.assertEqual(inventory["audit_coverage_review"], review)
+        self.assertFalse(marker.exists())
+
     def test_installed_runtime_without_repository_tools_prepares_another_skills_panel(self):
         installed = self.root / "installed skill"
         shutil.copytree(SKILL, installed)

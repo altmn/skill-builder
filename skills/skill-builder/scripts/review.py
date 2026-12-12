@@ -2,7 +2,7 @@
 """Offline companion-record checks and advisory Markdown review.
 
 Never execute target code, install dependencies, send reports or grade semantics.
-All input/evidence reads use the evaluation helper's bounded containment checks.
+All input/evidence reads use the evaluation helper's containment checks.
 """
 import argparse
 import importlib.util
@@ -55,7 +55,7 @@ def contract(record, target, cases):
         require(isinstance(owner, dict), "Requirement needs a source owner and digest.")
         relative = evaluation.builder.safe_relative(owner.get("path"))
         path = evaluation.checked_path(target / relative, boundary=target)
-        actual = evaluation.builder.sha256(evaluation.builder.bounded_read(path, 1024 * 1024))
+        actual = evaluation.builder.file_evidence(path)["sha256"]
         if actual != owner.get("sha256"):
             diagnostics.append({"requirement": rule["id"], "code": "owner_drift"})
         links = rule.get("verification")
@@ -94,7 +94,7 @@ def papercut(record, root, cases):
 
 def lint(path):
     path = evaluation.checked_path(path)
-    raw = evaluation.builder.bounded_read(path, 1024 * 1024)
+    raw = evaluation.builder.read_regular_file(path)
     lines = raw.decode("utf-8").splitlines()
     starts = [i for i, line in enumerate(lines) if re.match(r"^(?:#{2,6}\s+(?:step\b|\d|create-\d|audit-\d)|\d+\.\s)", line, re.I)]
     diagnostics = []

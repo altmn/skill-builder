@@ -17,6 +17,7 @@
         "scaffold_created",
         "static_preparation_completed",
         "instruction_inventory_prepared",
+        "coverage_review_prepared",
         "review_validated",
         "report_validated",
         "selected",
@@ -101,6 +102,17 @@
     "tracked_coverage": {
       "enum": ["complete", "incomplete", "unavailable", "not_applicable"]
     },
+    "target": {"type": "string", "minLength": 1},
+    "omissions": {"type": "array"},
+    "audit_coverage_review": {
+      "type": "object",
+      "required": ["status", "screened", "candidates"],
+      "properties": {
+        "status": {"const": "advisory"},
+        "screened": {"type": "array"},
+        "candidates": {"type": "array"}
+      }
+    },
     "coverage_line": {"type": "string", "minLength": 1},
     "study_status": {"const": "unrun"},
     "semantic_implementation": {
@@ -176,6 +188,10 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"outcome": {"const": "coverage_review_prepared"}}},
+      "then": {"required": ["target", "inventory_coverage", "omissions", "audit_coverage_review", "target_code_executed"]}
+    },
     {
       "if": {"properties": {"outcome": {"const": "instruction_inventory_prepared"}}},
       "then": {"required": ["output", "scope", "inventory", "coverage", "tracked_coverage", "audience_review", "target_code_executed"]}

@@ -66,14 +66,14 @@ def checked_path(path, *, boundary=None, directory=False):
 
 def read_json(path):
     checked_path(path)
-    return builder.parse_json(builder.bounded_read(Path(path), 16 * 1024 * 1024))
+    return builder.parse_json(builder.read_regular_file(Path(path)))
 
 
 def identity(root):
     root = checked_path(root, directory=True)
-    inventory = builder.inspect_tree(root, 4096, 128 * 1024 * 1024, 128 * 1024 * 1024)
+    inventory = builder.inspect_tree(root, 4096)
     require(inventory["coverage"] == "complete_within_declared_exclusions",
-            "Snapshot identity is incomplete; inspect file/entry/byte limits or refused files.")
+            "Snapshot identity is incomplete; inspect file or entry limits and refused files.")
     entries = []
     for row in inventory["files"]:
         require(row["kind"] == "regular_file" and row["status"] == "hashed", "Snapshot contains an unsupported file.")
@@ -164,7 +164,7 @@ def prepare(candidate, previous, environment, trials, split, case_ids=(), *,
         sources = {kind: fixture_root / (kind + ".json") for kind in ("routing", "execution")}
     for path in sources.values():
         checked_path(path)
-    source_bytes = {kind: builder.bounded_read(path, 16 * 1024 * 1024) for kind, path in sources.items()}
+    source_bytes = {kind: builder.read_regular_file(path) for kind, path in sources.items()}
     corpus = validate_corpus({kind: builder.parse_json(raw) for kind, raw in source_bytes.items()})
     source_identities = {kind: {"filename": path.name, "sha256": builder.sha256(source_bytes[kind])}
                          for kind, path in sources.items()}
@@ -201,8 +201,7 @@ def prepare(candidate, previous, environment, trials, split, case_ids=(), *,
             builder.safe_relative(name)
             path = fixture_root / name
             checked_path(path, boundary=fixture_root)
-            raw = builder.bounded_read(path, 4 * 1024 * 1024)
-            case["fixture_identities"].append({"path": name, "sha256": builder.sha256(raw)})
+            case["fixture_identities"].append({"path": name, "sha256": builder.file_evidence(path)["sha256"]})
     plan = {"schema_version": "1.0.0", "record_type": "skill-builder-panel",
             "trials": trials, "corpus": corpus, "corpus_sources": source_identities,
             "identities": snapshots, "environment": environment,
@@ -226,7 +225,7 @@ def evidence(root, reference):
     relative = builder.safe_relative(reference.get("path"))
     path = root / relative
     checked_path(path, boundary=root)
-    raw = builder.bounded_read(path, 16 * 1024 * 1024)
+    raw = builder.read_regular_file(path)
     require(builder.sha256(raw) == reference.get("sha256"), "Evidence digest mismatch.")
     return raw
 
@@ -416,7 +415,7 @@ def main(default_cases_root=None):
             result = {"outcome": "prepared", "scheduled": len(schedule(plan)), "plan_sha256": builder.sha256(raw)}
         else:
             path = Path(args.observations).absolute()
-            plan_raw = builder.bounded_read(Path(args.plan), 16 * 1024 * 1024)
+            plan_raw = builder.read_regular_file(Path(args.plan))
             result = summarize(builder.parse_json(plan_raw), read_json(path), path.parent, builder.sha256(plan_raw))
         print(json.dumps(result, indent=2, allow_nan=False))
         return {"failed": 1, "incomplete": 3}.get(result["outcome"], 0)

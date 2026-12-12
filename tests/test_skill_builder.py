@@ -411,6 +411,26 @@ class BuilderContracts(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.decoded(result)["audit_verdict"], "failed")
 
+    def test_format_audit_checks_past_frozen_byte_and_direct_link_caps(self):
+        target = self.candidate()
+        (target / "available.md").write_text("Present\n")
+        source = target / "SKILL.md"
+        source.write_text(f"---\nname: {target.name}\ndescription: Review input.\nmetadata:\n  notes: '{'n' * 70000}'\n---\n"
+                          + ("Examine the provided input and record the decision. " * 16 + "\n\n") * 1400
+                          + "[Present](available.md)\n\n" * 2048
+                          + "[Late missing resource](missing.md)\n")
+        self.assertGreater(source.stat().st_size, 1024 * 1024)
+        output = self.root / "audit"
+        result = self.cli("skill-builder-audit", "--target", target, "--output", output, "--profile", "instruction")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        report = json.loads((output / "static-checks.json").read_text())["skills"][0]
+        statuses = {row["id"]: row["status"] for row in report["checks"]}
+        self.assertEqual(statuses["frontmatter.yaml"], "passed")
+        self.assertEqual(statuses["links.supported_syntax"], "passed")
+        self.assertEqual(len(report["resources"]), 2049)
+        self.assertEqual(report["resources"][-1]["path"], "missing.md")
+        self.assertEqual(report["resources"][-1]["code"], "resource.unresolved")
+
     def test_isolated_audit_ignores_hostile_cwd_and_pythonpath_modules(self):
         target = self.candidate()
         for name in ("yaml.py", "jsonschema.py", "sitecustomize.py"):

@@ -20,6 +20,16 @@ Run `python3 -I -B <skill-root>/scripts/skill_builder.py audit-agent-instruction
 
 For one skill, `scoped_sources` records separately hashed repository-local ancestor rules, marketplace and plugin manifests, and matching paths in the registered copy. These probes use the remaining audit budget. Primary file and Git totals describe the selected subtree. Recorded governors are candidates until the review establishes authority. Host instructions, nonstandard paths and projection-only files may require further review.
 
+Both audit commands read in-scope files through EOF by default. Callers can set `--max-file-bytes` or `--max-total-bytes`. A file that exceeds the available bytes is omitted in full. The inventory records its path and byte allowance, or an unavailable binding for a scoped source, and marks coverage incomplete. Keep byte omissions visible in the review even when Git marks a path ignored. Report validation honors the input limits saved by earlier versions.
+
+## Audit coverage review
+
+Both audit inventories include `audit_coverage_review` with hashes of screened sources and candidate locations. During create, run `python3 -I -B <skill-root>/scripts/skill_builder.py review-audit-coverage --target <finished-skill>` to generate the same advisory review. Save the result with the candidate's validation evidence. The helper locates likely bounded reads, prefix slices, size settings, and stated limits in supported text files. It returns the inventory status separately from these leads.
+
+Trace each relevant lead from its trigger through the caller and final report. Confirm whether the default or configured threshold omits a file, reads only part of it, skips a check, or makes a finding unrecoverable. Follow continuation and fallback paths. A complete chunked read and a preview backed by complete review evidence satisfy coverage. Check other executable, configured, and referenced review paths even when the locator finds nothing.
+
+For a confirmed finding, cite the threshold, source location, lost evidence and affected claim. If runtime evidence is authorized, put a unique expected finding just past the threshold and verify it in the delivered report. For an aggregate limit, add an earlier file that uses the budget. Mark unresolved leads and their effect on the audit conclusion.
+
 ## Instruction report validation
 
 In the detached workspace, write `review.json` with the inventory SHA-256 and the reviewed records. For example:

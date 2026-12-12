@@ -1,0 +1,90 @@
+{
+  "schema_version": "1.0.0",
+  "summary": "Read complete audit evidence by default, surface omissions caused by explicit byte allowances, and identify potential coverage cutoffs in audited and newly created skills.",
+  "reviewed_paths": [
+    "CHANGELOG.md",
+    "README.md",
+    "VERSION",
+    "docs/releases/1.1.4.md",
+    "plugin.json",
+    "skills/skill-builder/VERSION",
+    "skills/skill-builder/commands/audit-agent-instructions.md",
+    "skills/skill-builder/commands/skill-builder-audit.md",
+    "skills/skill-builder/commands/skill-builder-create.md",
+    "skills/skill-builder/references/cli-result.schema.json",
+    "skills/skill-builder/references/cli.md",
+    "skills/skill-builder/references/release-status.md",
+    "skills/skill-builder/scripts/ablate.py",
+    "skills/skill-builder/scripts/audit_coverage.py",
+    "skills/skill-builder/scripts/evaluate.py",
+    "skills/skill-builder/scripts/instruction_audit.py",
+    "skills/skill-builder/scripts/review.py",
+    "skills/skill-builder/scripts/skill_builder.py",
+    "tests/test_instruction_audit.py",
+    "tests/test_skill_builder.py",
+    "tests/test_target_workflows.py",
+    "tools/check_project.py"
+  ],
+  "rule_ids": [
+    "FMT-001",
+    "FMT-006",
+    "FMT-008",
+    "FMT-010",
+    "INS-007",
+    "INS-009",
+    "INS-011",
+    "CMD-001",
+    "CMD-002",
+    "CMD-010",
+    "EVAL-011",
+    "EVAL-012",
+    "EVAL-013"
+  ],
+  "candidate": "Skill Builder 1.1.4, preserving the frozen archive SHA-256 9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc687ddaabb204.",
+  "workflows": {
+    "create": {
+      "decision": "updated",
+      "reason": "Evaluate a finished candidate with the shared read-only locator. The scaffold and creation procedure link the check at the point where executable and instruction paths exist. Candidate and fixture identity no longer require arbitrary file or aggregate byte ceilings.",
+      "owners": [
+        "skills/skill-builder/commands/skill-builder-create.md",
+        "skills/skill-builder/scripts/audit_coverage.py",
+        "skills/skill-builder/scripts/evaluate.py"
+      ],
+      "verification": {
+        "status": "passed",
+        "reason": "The runtime-only test creates and completes a separate skill, finds the known bounded read, prefix slice, file-size setting and prose limit, and compares the results with both audit commands. The chunked reader produces no candidate and target code is never executed.",
+        "commands": [
+          "<pinned validation python> -I -B -m unittest discover -s tests -v"
+        ],
+        "evidence": [
+          "tests/test_target_workflows.py"
+        ],
+        "consequence": "The locator is advisory. Findings in an unfamiliar skill need source tracing or a relevant runtime test. This check does not establish native agent behavior."
+      }
+    },
+    "audit": {
+      "decision": "updated",
+      "reason": "Remove default audit and downstream evidence byte cutoffs. Keep both explicit byte flags and surface measurable omissions. The frozen format validator processes the whole inventoried entrypoint using ceilings derived from the observed byte length.",
+      "owners": [
+        "skills/skill-builder/commands/skill-builder-audit.md",
+        "skills/skill-builder/commands/audit-agent-instructions.md",
+        "skills/skill-builder/scripts/skill_builder.py",
+        "skills/skill-builder/scripts/instruction_audit.py"
+      ],
+      "verification": {
+        "status": "passed",
+        "reason": "Using a Git export of 1.1.3, the same 129 MiB binary and 17 MiB instruction file both returned not_read with exit 1. Candidate inventory hashes both with exit 0. Tests verify a late citation in a large detached report, a missing resource after 2,048 links in a large entrypoint with long YAML, and incomplete scoped coverage under an explicit aggregate override.",
+        "commands": [
+          "python3.10 -I -B <runtime>/scripts/skill_builder.py audit-agent-instructions --target <boundary-fixture> --output <detached-workspace>",
+          "<pinned validation python> -I -B -m unittest discover -s tests -v",
+          "<pinned validation python> -I -B tools/check_project.py --require-validators"
+        ],
+        "evidence": [
+          "tests/test_instruction_audit.py",
+          "tests/test_skill_builder.py"
+        ],
+        "consequence": "Format validation retains its documented parser subset. The tests establish the observed file and report behavior on synthetic inputs. Semantic and native host behavior require independent evidence."
+      }
+    }
+  }
+}

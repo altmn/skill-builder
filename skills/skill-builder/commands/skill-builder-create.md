@@ -26,6 +26,8 @@ Verify discovery, resource resolution and permitted capabilities for the actual 
 
 Freeze target-specific cases, controls and graders before collecting results. Cover normal, ambiguous, denied and malformed inputs. Use [the evaluator](../references/cli.md#target-specific-evaluation) and preserve failures and unknowns.
 
+Run the [audit coverage review](../references/cli.md#audit-coverage-review) on the finished candidate. Test any review or reporting cutoff that could lose evidence.
+
 ## create-07-package
 
 Package only what the target host needs, with required notices and source identity. Verify the actual package and distinguish an authorized local build from publication or installation. See [release governance](../references/governance.md#g-oss).
