@@ -4,11 +4,13 @@ Read the canonical `handbook/11-create-a-skill.md`, `templates/CREATE-PROJECT-IN
 
 ## create-01-context
 
-Resolve the target, actual inputs, examples, desired outcome, host, and approved effects. Use the [shared authority rules](../references/governance.md#g-authority).
+Resolve the target, actual inputs, examples, desired outcome, host, and approved effects. Use the [shared authority](../references/governance.md#g-authority) and [delegation](../references/governance.md#g-delegation) rules.
 
 ## create-02-contract
 
 Specify usable output, positive and negative cases, missing input, and stop conditions. Select the actual architecture and effects in the [coverage contract](../references/requirement-coverage.md).
+
+For new or modified skills that audit, make the [audit completion contract](../references/requirement-coverage.md#audit-completion) part of the subject's input, verification and output behavior.
 
 ## create-03-architecture
 
@@ -26,7 +28,7 @@ Verify discovery, resource resolution and permitted capabilities for the actual 
 
 Freeze target-specific cases, controls and graders before collecting results. Cover normal, ambiguous, denied and malformed inputs. Use [the evaluator](../references/cli.md#target-specific-evaluation) and preserve failures and unknowns.
 
-Run the [audit coverage review](../references/cli.md#audit-coverage-review) on the finished candidate. Test any review or reporting cutoff that could lose evidence.
+Run the [audit coverage review](../references/cli.md#audit-coverage-review) on the finished candidate. For a subject that audits, exercise the [completion cases](../references/requirement-coverage.md#audit-completion) through its actual entrypoint and report path before claiming readiness.
 
 ## create-07-package
 

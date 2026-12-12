@@ -32,7 +32,7 @@ from typing import Any, Callable
 import uuid
 import zipfile
 
-VERSION = "1.1.4"
+VERSION = "1.1.5"
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 REFERENCE_ROOT = SKILL_ROOT / "references"
 EXPECTED_ARCHIVE_SHA256 = "9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc687ddaabb204"
@@ -41,16 +41,14 @@ MAX_MEMBER_BYTES = 64 * 1024 * 1024
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 MAX_SKILL_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
-MAX_AUDIT_DEPTH = 128
 EXIT_COMPLETED = 0
 EXIT_FAILED = 1
 EXIT_BLOCKED = 2
 PROFILES = ("instruction", "resource_assisted", "suite_runtime")
 MODIFIERS = ("network", "publication", "persistent_state", "authenticated_browser", "installer")
 NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z", re.ASCII)
-EXCLUDED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"}
 AUDIT_LIMITS = {
-    "max_files": 10000, "max_entries": 50000,
+    "max_files": None, "max_entries": None,
     "max_file_bytes": None, "max_total_bytes": None,
 }
 READ_CHUNK_BYTES = 1024 * 1024
@@ -556,27 +554,24 @@ def create_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
     return EXIT_COMPLETED
 
 
-def inspect_tree(root: Path, max_files: int, max_file_bytes: int | None = None, max_total_bytes: int | None = None,
-                 max_entries: int = 50000, *, classify_text: bool = False,
+def inspect_tree(root: Path, max_files: int | None = None, max_file_bytes: int | None = None,
+                 max_total_bytes: int | None = None, max_entries: int | None = None, *, classify_text: bool = False,
                  observe_file: Callable[[dict[str, Any], Path], None] | None = None) -> dict[str, Any]:
     files: list[dict[str, Any]] = []
     omissions: list[dict[str, Any]] = []
     total = 0
     stopped = False
     entries_seen = 0
-    def walk(directory: Path, depth: int = 0) -> None:
+    def walk(directory: Path):
         nonlocal total, stopped, entries_seen
-        if depth > MAX_AUDIT_DEPTH:
-            omissions.append({"path": directory.relative_to(root).as_posix(), "reason": f"maximum_directory_depth_{MAX_AUDIT_DEPTH}"})
-            return
-        if entries_seen >= max_entries:
+        if max_entries is not None and entries_seen >= max_entries:
             omissions.append({"path": directory.relative_to(root).as_posix(), "reason": "max_entries_reached; directory entries were not enumerated"})
             return
         truncated_directory = False
         try:
             entries = []
             with os.scandir(directory) as stream:
-                while entries_seen < max_entries:
+                while max_entries is None or entries_seen < max_entries:
                     try:
                         entry = next(stream)
                     except StopIteration:
@@ -598,7 +593,7 @@ def inspect_tree(root: Path, max_files: int, max_file_bytes: int | None = None, 
                 return
             path = Path(entry.path)
             relative = path.relative_to(root).as_posix()
-            if len(files) >= max_files:
+            if max_files is not None and len(files) >= max_files:
                 omissions.append({"path": relative, "reason": "max_files_reached; remaining tree was not enumerated"})
                 stopped = True
                 return
@@ -611,12 +606,9 @@ def inspect_tree(root: Path, max_files: int, max_file_bytes: int | None = None, 
                     files.append({"path": relative, "kind": "symlink", "status": "not_followed", "review_depth": "symlink_metadata"})
                     omissions.append({"path": relative, "reason": "symlink_content_not_followed"})
                 elif stat.S_ISDIR(info.st_mode):
-                    if entry.name in EXCLUDED_DIRS:
-                        omissions.append({"path": relative, "reason": "explicit_development_or_git_metadata_exclusion"})
-                    else:
-                        if not path.resolve().is_relative_to(root):
-                            raise BuilderError("Directory path changed outside the target boundary.")
-                        walk(path, depth + 1)
+                    if not path.resolve().is_relative_to(root):
+                        raise BuilderError("Directory path changed outside the target boundary.")
+                    yield path
                 elif stat.S_ISREG(info.st_mode):
                     row = {"path": relative, "kind": "regular_file", "size_bytes": info.st_size,
                            "mode": oct(stat.S_IMODE(info.st_mode)), "review_depth": "structural_index"}
@@ -641,13 +633,19 @@ def inspect_tree(root: Path, max_files: int, max_file_bytes: int | None = None, 
                 omissions.append({"path": relative, "reason": "unreadable_or_changed_path"})
         if truncated_directory:
             omissions.append({"path": directory.relative_to(root).as_posix(), "reason": "max_entries_reached; further enumeration was not attempted and completeness is unknown"})
-    walk(root)
+    pending = [walk(root)]
+    while pending:
+        child = next(pending[-1], None)
+        if child is None:
+            pending.pop()
+        else:
+            pending.append(walk(child))
     material_omissions = [x for x in omissions if x["reason"] != "explicit_development_or_git_metadata_exclusion"]
     return {"schema_version": "1.0.0", "target": str(root), "identity_scope": "current filesystem bytes; not an immutable Git commit or distributed package",
             "files": files, "files_recorded": len(files), "entries_seen": entries_seen, "bytes_hashed": total, "omissions": omissions,
             "coverage": "incomplete" if material_omissions else "complete_within_declared_exclusions",
             "tracked_git_coverage": "unknown; Git was not invoked and .git content was excluded",
-            "limits": {"max_files": max_files, "max_entries": max_entries, "max_directory_depth": MAX_AUDIT_DEPTH,
+            "limits": {"max_files": max_files, "max_entries": max_entries, "max_directory_depth": None,
                        "max_file_bytes": max_file_bytes, "max_total_bytes": max_total_bytes},
             "candidate_code_executed": False, "semantic_review_performed": False,
             "filesystem_race_boundary": "Point-in-time checks, not an operating-system sandbox against adversarial concurrent replacement."}
@@ -714,16 +712,17 @@ def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
               "evaluation_plan": "EVALUATION-PLAN.md", "evaluation_review": "evaluation-review.json"}
     if changed:
         result["static_checks"] = "failed"
-        result["audit_verdict"] = "failed"
-    elif checks["outcome"] == "failed":
-        result["audit_verdict"] = "failed"
     inventory["changed_during_check"] = changed
     inventory_data = json_bytes(inventory)
+    checks_data = json_bytes(checks)
+    selection_data = json_bytes(selection)
+    result["evidence_sha256"] = {"inventory.json": sha256(inventory_data), "static-checks.json": sha256(checks_data),
+                                 "rule-selection.json": sha256(selection_data)}
     with NewTree(destination) as output:
         output.write("inventory.json", inventory_data)
         output.write(result["instruction_workspace"] + "/inventory.json", inventory_data)
-        output.write("static-checks.json", json_bytes(checks))
-        output.write("rule-selection.json", json_bytes(selection))
+        output.write("static-checks.json", checks_data)
+        output.write("rule-selection.json", selection_data)
         output.write("rule-traceability.json", json_bytes(traceability(selection, target.name)))
         output.write("source-identity.json", json_bytes(source_identity(kb)))
         output.write("summary.json", json_bytes(result))
@@ -733,7 +732,7 @@ def audit_project(args: argparse.Namespace, kb: KnowledgeBase) -> int:
         write_evaluation_support(output, "audit", target.name)
         output.write("README.md", ("# Audit preparation\n\nVerdict: " + result["audit_verdict"] + ". This is static evidence and an assessment workspace, not a completed semantic audit.\n\n"
                      "## Evidence\n\n`inventory.json` records file identities and omissions. The `instruction-audit/` workspace uses the same inventory. `static-checks.json` records the portable validator's scope. `rule-traceability.json` contains all 99 applicability decisions.\n\n"
-                     "## Complete the audit\n\nRead the full preserved audit instructions, inspect authoritative instructions and relevant implementation owners, evaluate every adopted rule and scope exclusion, add evidence-linked findings, and execute only separately authorized reviewed checks. Fill the report template. Keep static inference, reproduced behavior, documentation, and recommendations separate. Do not inherit historical host/test passes for changed bytes.\n\n"
+                     "## Complete the audit\n\nFollow the active skill-builder-audit procedure. Complete the instruction review, reconcile every in-scope file and rule, and run validate-audit-report against this workspace before delivering an audit report. If required evidence remains missing, record Audit incomplete with the affected files, checks, and conclusions.\n\n"
                      "Complete EVALUATION-REVIEW.md and evaluation-review.json with target evidence about routing, controls, independent grading, context/resources and supported claims. EVALUATION-PLAN.md and evals/*.json.template support separately authorized target-specific verification; builder test results do not establish target quality.\n\n"
                      "No candidate script, test, hook, installer, or repository configuration was executed. Git coverage describes index paths on disk. Host discovery, functional behavior, permissions, and maintenance support remain untested.\n").encode())
     emit(result)
@@ -940,9 +939,9 @@ def parser() -> argparse.ArgumentParser:
     audit.add_argument("--output", required=True, help="New directory outside the audited checkout and installed skill roots.")
     def inventory_limits(p: argparse.ArgumentParser) -> None:
         p.add_argument("--max-files", type=positive, default=AUDIT_LIMITS["max_files"],
-                       help="Maximum recorded files and special entries (default: %(default)s).")
+                       help="Optional maximum recorded files and special entries.")
         p.add_argument("--max-entries", type=positive, default=AUDIT_LIMITS["max_entries"],
-                       help=f"Maximum directory entries inspected (default: %(default)s). Depth is capped at {MAX_AUDIT_DEPTH}.")
+                       help="Optional maximum directory entries inspected.")
         p.add_argument("--max-file-bytes", type=positive, default=AUDIT_LIMITS["max_file_bytes"],
                        help="Optional maximum bytes hashed per file. Affected files are omitted.")
         p.add_argument("--max-total-bytes", type=positive, default=AUDIT_LIMITS["max_total_bytes"],
@@ -965,6 +964,8 @@ def parser() -> argparse.ArgumentParser:
     report.add_argument("--workspace", required=True, help="Detached directory with inventory, review, report and evidence.")
     report.add_argument("--coverage-only", action="store_true", help="Validate review data and print the coverage line for the brief.")
     report.add_argument("--bindings", action="store_true", help="Include the combined binding and exposure ledger in the result.")
+    general_report = commands.add_parser("validate-audit-report", help="Verify coverage before delivering a general audit report.")
+    general_report.add_argument("--workspace", required=True, help="Detached workspace from skill-builder-audit.")
     profiles = commands.add_parser("profile", help="Return all canonical rules plus scope decisions; no compliance verdict.")
     scope(profiles)
     kb = commands.add_parser("kb", help="Verify, list, read, search, or explicitly extract the preserved archive.")
@@ -993,10 +994,11 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     try:
         args = parser().parse_args(argv)
-        if (args.command in {"skill-builder-audit", "audit-agent-instructions", "validate-instruction-report"} or
+        audit_commands = {"audit-agent-instructions", "validate-instruction-report", "validate-audit-report"}
+        if (args.command in audit_commands | {"skill-builder-audit"} or
                 args.command == "check" and args.record) and not sys.flags.isolated:
             raise BuilderError("Run this operation with python3 -I -B so target/CWD/PYTHONPATH cannot supply dependency imports.")
-        if args.command in {"audit-agent-instructions", "validate-instruction-report"}:
+        if args.command in audit_commands:
             return run_instruction_audit(args)
         if args.command == "review-audit-coverage":
             return review_audit_coverage(args)

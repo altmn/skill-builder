@@ -59,3 +59,9 @@ Bind each claim to the actual artifact, observed evidence and test scope. Distin
 ## g-continuation
 
 Use [the handoff](../assets/handoff.md). Reconcile partial state, uncertain effects and active writers before resuming.
+
+## g-delegation
+
+Use native subagents by default for create, modify and audit when the host provides them and the user and host policy permit them. Assign independent implementation or review work, or an independent check of a single critical path. Give each worker its artifact identity, owned paths or checks, allowed effects, and the evidence to return. Keep audit assignments read-only and share only data the worker is authorized to receive.
+
+Reconcile returns against the same inventory and checks. Resolve overlap, missing ranges, failures and contradictory findings before delivery. The lead owns the conclusion and completes missing work directly or reassigns it. Work directly when delegation is unavailable or prohibited.

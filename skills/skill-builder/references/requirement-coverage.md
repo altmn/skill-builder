@@ -27,3 +27,11 @@ Keep historical receipts and the supplied archive byte-for-byte. Use a new artif
 ## Completion
 
 Name remaining mandatory gates by ID and the claim they block. Deliver genuine findings and remedies for the actual target.
+
+## Audit completion
+
+Establish the agreed scope and required evidence before review. Reconcile every in-scope item, relevant range, required check and discovered governing source against the same snapshot. Document exclusions on scope grounds before review. File size, context budget, duration, format guesses, and repository ignore settings cannot establish scope. Continue through successive ranges, batches or workers until all required evidence is accounted for. Treat hashing, indexing, previews and an advisory scan as preparation.
+
+Issue an audit report and verdict only after resolving material gaps and validating coverage. A fully evidenced defect belongs in a completed report. If a required source, range or check remains unavailable, incomplete or unverified, return an **Audit incomplete** status that names the gaps and affected conclusions. Retain observations and work records for continuation. A concise report must link the complete supporting findings and evidence.
+
+When creating, modifying, or auditing a skill that audits, define and verify this same behavior at its actual user entrypoint. Use cases with a unique finding at the end of a long input and in a late file or batch. Include a report-length boundary when the subject summarizes its output. Verify the findings remain available in the complete report or linked evidence. Withhold a required item, deny a required read, or interrupt a batch and verify that the subject withholds a completed audit and identifies the gap. Where applicable, change the input during review and verify that the subject detects the stale snapshot. Record tests and actual outcomes with the [target evaluator](evaluation-method.md). If execution is unavailable, record the blocked claim and review the source paths you can verify.

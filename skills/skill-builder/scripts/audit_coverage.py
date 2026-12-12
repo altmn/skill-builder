@@ -2,21 +2,21 @@
 import re
 
 
-SOURCE_SUFFIXES = frozenset({
-    ".bash", ".c", ".cs", ".go", ".java", ".js", ".json", ".jsx", ".mjs", ".md", ".mdx",
-    ".pl", ".ps1", ".py", ".rb", ".rs", ".sh", ".swift", ".toml", ".ts", ".tsx", ".txt",
-    ".yaml", ".yml", ".zsh",
-})
 NUMBER = r"\d[\d_,]*"
 IDENTIFIER = re.compile(r"\b[a-z_][\w-]*\b", re.IGNORECASE)
 CUTOFF = re.compile(r"max|limit|budget|cap|cutoff|truncat", re.IGNORECASE)
-DIMENSION = re.compile(r"bytes?|chars?|characters?|length|size", re.IGNORECASE)
+DIMENSION = re.compile(r"bytes?|chars?|characters?|length|size|files?|documents?|forms?|pages?|lines?|entries|results?|findings?|count",
+                       re.IGNORECASE)
 READ_ARGUMENT = re.compile(r"\.read\(\s*([\w.]+)(?:\s*\+\s*1)?\s*\)")
-PREFIX = re.compile(rf"\[\s*0?\s*:\s*{NUMBER}\s*\]|\.(?:slice|substring|substr)\(\s*0\s*,\s*{NUMBER}\s*\)")
+BOUND = rf"(?:{NUMBER}|[\w.]*?(?:limit|cap|budget|max|count)[\w.]*)"
+PREFIX = re.compile(rf"\[\s*0?\s*:\s*{BOUND}\s*\]|\.(?:slice|substring|substr)\(\s*0\s*,\s*{BOUND}\s*\)",
+                    re.IGNORECASE)
 LENGTH_CHECK = re.compile(rf"(?:\blen\(\s*[\w.]+\s*\)|\.(?:length|size)(?:\(\))?)\s*[<>]=?\s*{NUMBER}\b")
 HEAD = re.compile(r"\bhead\s+(?:-[cn](?:\s|\d)|--(?:bytes|lines)(?:=|\s))")
-UNIT = re.compile(rf"\b{NUMBER}\s*(?:[kmgt]i?b|bytes?|chars?|characters?)\b", re.IGNORECASE)
-RESTRICTS = re.compile(r"\b(?:skip\w*|truncat\w*|omit\w*|reject\w*|limit\w*|cap\w*|first|stop\w*)\b", re.IGNORECASE)
+TAKE = re.compile(rf"\b(?:islice\s*\(|(?:rg|grep)\s+[^\n]*?(?:-m\s*\d|--max-count\b)|LIMIT\s+{NUMBER}\b)")
+UNIT = re.compile(rf"\b(?:{NUMBER}|one|two|three|four|five|ten)\s*(?:[kmgt]i?b|bytes?|chars?|characters?|"
+                  r"files?|documents?|forms?|pages?|lines?|entries|results?|findings?)\b", re.IGNORECASE)
+RESTRICTS = re.compile(r"\b(?:skip\w*|truncat\w*|omit\w*|reject\w*|limit\w*|cap\w*|first|only|stop\w*)\b", re.IGNORECASE)
 
 
 def candidate_kind(line):
@@ -25,6 +25,8 @@ def candidate_kind(line):
         return "bounded_read"
     if PREFIX.search(line):
         return "prefix_slice"
+    if TAKE.search(line):
+        return "bounded_selection"
     if LENGTH_CHECK.search(line) or (DIMENSION.search(line) and CUTOFF.search(line) and any(
         DIMENSION.search(token) and CUTOFF.search(token) for token in IDENTIFIER.findall(line)
     )):
@@ -41,7 +43,7 @@ class CoverageReview:
         self.candidates = []
 
     def observe(self, row, file, path):
-        if not row.get("text_candidate") or (file.suffix and file.suffix.lower() not in SOURCE_SUFFIXES):
+        if not row.get("text_candidate"):
             return
         data = self.builder.read_inventory_file(file, row)
         lines = self.builder.decoded_text(data).splitlines()

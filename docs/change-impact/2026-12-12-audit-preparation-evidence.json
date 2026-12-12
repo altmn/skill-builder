@@ -1,0 +1,36 @@
+{
+  "schema_version": "1.0.0",
+  "summary": "Bind the general report to its static preparation, verify rule evidence references, and retain a finding for each failed rule.",
+  "reviewed_paths": [
+    "skills/skill-builder/references/cli.md",
+    "skills/skill-builder/scripts/instruction_audit.py",
+    "skills/skill-builder/scripts/skill_builder.py",
+    "tests/test_target_workflows.py"
+  ],
+  "rule_ids": ["FMT-001", "FMT-008", "EVAL-011", "EVAL-012"],
+  "workflows": {
+    "create": {
+      "decision": "no_change_needed",
+      "reason": "The general audit finalizer now protects the preparation evidence of an audited subject. The create workflow already exercises a subject audit's completed reporting path with target-specific cases.",
+      "owners": ["skills/skill-builder/scripts/skill_builder.py", "tests/test_target_workflows.py"],
+      "verification": {
+        "status": "passed",
+        "reason": "The targeted suite includes successful scaffold creation and independent inspection of a finished synthetic audit skill through the packaged create route.",
+        "commands": ["<pinned validation python> -I -B -m unittest discover -s tests -p test_target_workflows.py -v"],
+        "evidence": ["tests/test_target_workflows.py"]
+      }
+    },
+    "audit": {
+      "decision": "updated",
+      "reason": "An independent reviewer reproduced a general report success after preparation recorded a blocked format check and after its static evidence was removed. Final validation now checks preparation digests, rejects blocked format evidence, verifies adopted rule references, retains a finding for each failed rule, and requires review of prepared mandatory rules.",
+      "owners": ["skills/skill-builder/scripts/instruction_audit.py", "skills/skill-builder/scripts/skill_builder.py", "skills/skill-builder/references/cli.md"],
+      "verification": {
+        "status": "passed",
+        "reason": "The target workflow tests reject blocked and removed static evidence, missing findings, a nonexistent rule citation and a stale file. They accept a completed scoped audit with a linked finding for its observed rule failures.",
+        "commands": ["<pinned validation python> -I -B -m unittest discover -s tests -p test_target_workflows.py -v"],
+        "evidence": ["tests/test_target_workflows.py"],
+        "consequence": "Structured artifacts preserve completeness and source identity. The auditing agent still verifies evidence meaning and the execution of subject-specific checks."
+      }
+    }
+  }
+}
