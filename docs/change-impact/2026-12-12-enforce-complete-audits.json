@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0.0",
+  "summary": "Require complete in-scope evidence and a fresh snapshot before validating either audit report. Apply the completion contract when creating, modifying and reviewing other audit skills, and use permitted subagents for independent work.",
+  "reviewed_paths": [
+    "CHANGELOG.md",
+    "README.md",
+    "VERSION",
+    "docs/releases/1.1.5.md",
+    "plugin.json",
+    "skills/audit-agent-instructions/SKILL.md",
+    "skills/skill-builder/VERSION",
+    "skills/skill-builder/commands/audit-agent-instructions.md",
+    "skills/skill-builder/commands/skill-builder-audit.md",
+    "skills/skill-builder/commands/skill-builder-create.md",
+    "skills/skill-builder/references/cli-result.schema.json",
+    "skills/skill-builder/references/cli.md",
+    "skills/skill-builder/references/governance.md",
+    "skills/skill-builder/references/release-status.md",
+    "skills/skill-builder/references/requirement-coverage.md",
+    "skills/skill-builder/scripts/audit_coverage.py",
+    "skills/skill-builder/scripts/evaluate.py",
+    "skills/skill-builder/scripts/instruction_audit.py",
+    "skills/skill-builder/scripts/skill_builder.py",
+    "tests/test_instruction_audit.py",
+    "tests/test_skill_builder.py",
+    "tests/test_target_workflows.py"
+  ],
+  "rule_ids": ["INS-007", "INS-009", "INS-011", "CMD-001", "CMD-002", "CMD-010", "EVAL-011", "EVAL-012", "EVAL-013"],
+  "candidate": "Skill Builder 1.1.5. Frozen knowledge archive SHA-256 9666202020c7a0c2b8fd66e6e738db2695572e79225bb565aebc687ddaabb204.",
+  "workflows": {
+    "create": {
+      "decision": "updated",
+      "reason": "The prior create and modify procedure relied on an advisory cutoff scan. The new contract requires target-specific end-to-end evidence for late findings, preservation in reporting, and incomplete status for missing required input. Candidate identity also inventories the complete tree. The lead assigns and reconciles independent work when permitted.",
+      "owners": ["skills/skill-builder/commands/skill-builder-create.md", "skills/skill-builder/references/requirement-coverage.md", "skills/skill-builder/references/governance.md", "skills/skill-builder/scripts/evaluate.py"],
+      "verification": {
+        "status": "passed",
+        "reason": "A runtime-only copy builds a separate synthetic audit skill and locates page and file count limits, named slices and bounded report selection in its custom resource. Existing evaluator cases cover candidate identity and external target fixtures. Independent subagents reviewed create and audit work in the development session.",
+        "commands": ["<pinned validation python> -I -B -m unittest discover -s tests -v"],
+        "evidence": ["tests/test_target_workflows.py", "tests/test_evaluation.py"],
+        "consequence": "The locator supplies leads. Target execution and autonomous delegation during native activation require observations in the target host."
+      }
+    },
+    "audit": {
+      "decision": "updated",
+      "reason": "The former instruction validator could certify partial coverage, and general audit had no finalizer. The revised instruction and general validators reject missing evidence, unknown sources and stale snapshots. The inventory has no default byte, file count, entry count or depth cutoff. Explicit overrides and inaccessible files still block finalization when they leave required evidence out.",
+      "owners": ["skills/skill-builder/commands/skill-builder-audit.md", "skills/skill-builder/commands/audit-agent-instructions.md", "skills/skill-builder/scripts/instruction_audit.py", "skills/skill-builder/scripts/skill_builder.py"],
+      "verification": {
+        "status": "passed",
+        "reason": "Independent pre-change checks reproduced acceptance of partial, stale, unresolved, unreadable-text and unavailable-Git reviews. Regression cases check blocked finalization for those conditions and an ignored symlink. A separate general audit fixture rejects a missing late file and unfinished rules, accepts complete evidence with recorded rule failures, and rejects a source deleted before finalization. Inventory reaches evidence beyond the former depth cutoff.",
+        "commands": ["<pinned validation python> -I -B -m unittest discover -s tests -v", "<pinned validation python> -I -B tools/check_project.py --require-validators"],
+        "evidence": ["tests/test_instruction_audit.py", "tests/test_skill_builder.py", "tests/test_target_workflows.py"],
+        "consequence": "Validation checks coverage and artifact integrity. The auditor still owns evidence truth, functional judgment, and the verification of host-specific claims."
+      }
+    }
+  }
+}

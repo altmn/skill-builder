@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.5 — 2026-12-12
+
+- Require complete evidence for instruction and general audit reports. Recheck the target snapshot before final validation.
+- Inventory the full tree by default. Explicit audit limits still produce incomplete status when they omit required evidence.
+- Apply the same completion checks when creating, modifying or reviewing skills that audit. Delegate independent work when the host and user permit subagents.
+
 ## 1.1.4 — 2026-12-12
 
 - Removed default per-file and aggregate audit byte caps. Explicit byte overrides report omitted evidence and incomplete coverage.

@@ -102,7 +102,7 @@ def nul_paths(raw):
 
 
 def material_omission(row):
-    return row["reason"] != DECLARED_EXCLUSION and (row["git_status"] != "ignored" or "available_bytes" in row)
+    return row["reason"] != DECLARED_EXCLUSION or PurePosixPath(row["path"]).name != ".git"
 
 
 def git_coverage(root, target, git_root, inventory, max_entries):
@@ -124,7 +124,7 @@ def git_coverage(root, target, git_root, inventory, max_entries):
             mode, _, stage = metadata.split()
             # A conflict can have multiple entries for one path. Only regular stage-zero files count as hashed.
             tracked[path] = mode if stage == "0" else "unmerged"
-            if len(tracked) > max_entries:
+            if max_entries is not None and len(tracked) > max_entries:
                 return result, {}, set()
         head = index_bytes([*cmd, "rev-parse", "--verify", "HEAD"], env)
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -165,6 +165,11 @@ def git_coverage(root, target, git_root, inventory, max_entries):
 
 def source(path, **position):
     return {"path": path, **position}
+
+
+def binding_locators(row):
+    return tuple((ref["path"], tuple(ref.get("lines", ())), ref.get("field"), ref.get("pointer"))
+                 for ref in (row["registrar"], row["source"]))
 
 
 def binding(registrar, content, role, digest=None, canonical=None, **extra):
@@ -289,8 +294,12 @@ class ScopedResources:
         self.builder = builder
         self.coverage = coverage
         self.limits = inventory["limits"]
-        self.files_left = self.limits["max_files"] - inventory["files_recorded"]
-        self.entries_left = self.limits["max_entries"] - inventory["entries_seen"]
+        self.files_left = self.limits["max_files"]
+        self.entries_left = self.limits["max_entries"]
+        if self.files_left is not None:
+            self.files_left -= inventory["files_recorded"]
+        if self.entries_left is not None:
+            self.entries_left -= inventory["entries_seen"]
         self.bytes_read = inventory["bytes_hashed"]
         self.rows = {}
         self.probed = {}
@@ -302,19 +311,22 @@ class ScopedResources:
             return self.probed[path]
         result = (None, None)
         try:
-            require(self.entries_left > 0, "Scoped path budget exhausted.")
-            self.entries_left -= 1
+            if self.entries_left is not None:
+                require(self.entries_left > 0, "Scoped path budget exhausted.")
+                self.entries_left -= 1
             member = self.root / path
             require(member.resolve() == member, "Scoped path traverses a symbolic link.")
             member.lstat()
-            require(self.files_left > 0, "Scoped file budget exhausted.")
+            require(self.files_left is None or self.files_left > 0, "Scoped file budget exhausted.")
             limit = self.builder.audit_byte_allowance(self.limits["max_file_bytes"], self.limits["max_total_bytes"],
                                                        self.bytes_read)
             evidence = self.builder.file_evidence(member, limit, classify_text=True)
             row = {"repo_path": path, "status": "hashed", "role": role, **evidence}
             data = self.builder.read_inventory_file(member, row) if role in {"marketplace", "plugin_manifest"} else None
-            self.coverage.observe(row, member, path)
-            self.files_left -= 1
+            if self.coverage is not None:
+                self.coverage.observe(row, member, path)
+            if self.files_left is not None:
+                self.files_left -= 1
             self.bytes_read += row["size_bytes"]
             self.rows[path] = row
             result = row, data
@@ -327,7 +339,8 @@ class ScopedResources:
         except (OSError, RuntimeError, AuditError, self.builder.BuilderError):
             self.unavailable.add(path)
             self.bindings.append(binding(registrar, source(path), role,
-                                         reason="Scoped path could not be read within the audit boundary and limits."))
+                                         reason="Scoped path could not be read within the audit boundary and limits.",
+                                         coverage_gap="unavailable_scoped_path"))
         self.probed[path] = result
         return result
 
@@ -428,14 +441,15 @@ def audit_inputs(target, builder, *, scope="auto", repository_root=None, general
     return scope, repository, git_root, boundary
 
 
-def inventory_for_target(target, builder, inputs, limits):
+def inventory_for_target(target, builder, inputs, limits, *, scan_leads=True):
     scope, repository, git_root, boundary = inputs
     discover = BindingDiscovery(target, repository, builder)
-    coverage = builder.coverage_review(builder)
+    coverage = builder.coverage_review(builder) if scan_leads else None
 
     def observe(row, file):
         discover(row, file)
-        coverage.observe(row, file, (discover.prefix / row["path"]).as_posix())
+        if coverage is not None:
+            coverage.observe(row, file, (discover.prefix / row["path"]).as_posix())
 
     inventory = builder.inspect_tree(target, **limits, classify_text=True, observe_file=observe)
     for row in [*inventory["files"], *inventory["omissions"]]:
@@ -459,7 +473,7 @@ def inventory_for_target(target, builder, inputs, limits):
         inventory["coverage"] = "incomplete"
     inventory.update(scope=scope, repository_root=str(repository), output_boundary=str(boundary), git=git,
                      tracked_git_coverage=git["status"], bindings=[*bindings, *scoped.bindings],
-                     scoped_sources=list(scoped.rows.values()), audit_coverage_review=coverage.result(),
+                     scoped_sources=list(scoped.rows.values()), audit_coverage_review=coverage.result() if coverage else None,
                      governing_directories=[str(p) for p in reversed(ancestors)], audience_review="not_run",
                      claim_review_version=CLAIM_REVIEW_VERSION, evaluation_plan_version=EVALUATION_PLAN_VERSION)
     return inventory
@@ -488,12 +502,13 @@ class ReportReview:
         self.workspace = builder.audit_target(workspace)
         raw = self.artifact("inventory.json")
         self.inventory = object_value(builder.parse_json(raw), "inventory")
+        self.inventory_sha256 = builder.sha256(raw)
         self.root = builder.audit_target(self.inventory["repository_root"])
         boundary = builder.audit_target(self.inventory["output_boundary"])
         require(self.root.is_relative_to(boundary) and not self.workspace.is_relative_to(boundary),
                 "Report workspace must be outside the audited repository.")
         self.review = object_value(builder.parse_json(self.artifact("review.json")), "review")
-        require(self.review.get("inventory_sha256") == builder.sha256(raw),
+        require(self.review.get("inventory_sha256") == self.inventory_sha256,
                 "Review does not match the prepared inventory SHA-256.")
         files = self.inventory["files"]
         self.rows = {row["repo_path"]: row for row in files}
@@ -519,18 +534,18 @@ class ReportReview:
                          or any(row.get("coverage_gap") for row in self.bindings))
         require((self.inventory["coverage"] == "incomplete") == inventory_gap,
                 "Inventory coverage does not agree with its omissions and scoped gaps.")
-        target = builder.audit_target(self.inventory["target"])
-        require(target.is_relative_to(self.root), "Inventory target is outside its repository boundary.")
+        self.target = builder.audit_target(self.inventory["target"])
+        require(self.target.is_relative_to(self.root), "Inventory target is outside its repository boundary.")
         self.scoped = set()
         for row in array_value(self.inventory.get("scoped_sources", []), "scoped sources"):
             row = object_value(row, "scoped source")
-            path = self.extra_path(row.get("repo_path"), target)
+            path = self.extra_path(row.get("repo_path"), self.target)
             require(row.get("status") == "hashed", f"Scoped source {path} is missing its hash.")
             self.sources[path] = row
             self.scoped.add(path)
         for row in array_value(self.review.get("additional_sources", []), "additional sources"):
             row = object_value(row, "additional source")
-            path = self.extra_path(row.get("path"), target)
+            path = self.extra_path(row.get("path"), self.target)
             require(nonblank(row.get("reason")), f"Additional source {path} needs its scope evidence.")
             self.sources[path] = {**row, "status": "hashed"}
             self.sources[path]["text_candidate"] = builder.text_candidate(self.read_source(path))
@@ -679,9 +694,12 @@ class ReportReview:
         require(all(isinstance(path, str) and path in self.sources for path in screened) and
                 len(screened) == len(set(screened)), "Screened paths must be unique inventory sources.")
         screened = set(screened)
-        expected_sources = self.rows.keys() | self.scoped
-        required = {path for path in expected_sources if self.sources[path].get("text_candidate")}
-        unresolved_binding = any(row["availability"] == "unavailable" for row in self.inventory["bindings"])
+        required = {path for path, row in self.sources.items() if row.get("text_candidate")}
+        missing_bindings = {binding_locators(row): row for row in self.inventory["bindings"] if row["role"] in {
+            "governing_candidate", "registered_skill", "registered_projection"}}
+        gaps = list(gaps)
+        gaps.extend(f"Binding unavailable: {row['source']['path']}" for row in self.inventory["bindings"]
+                    if row["availability"] == "unavailable")
         for row in array_value(self.review.get("bindings"), "review bindings"):
             row = object_value(row, "review binding")
             require(row.get("role") in {"governing", "registered", "adopted", "referenced", "background", "runner",
@@ -689,8 +707,8 @@ class ReportReview:
                     "Each reviewed binding needs an explicit relationship and evidence.")
             self.reference(row.get("registrar"))
             if row["role"] == "unresolved":
-                self.builder.safe_relative(object_value(row.get("source"), "unresolved binding source").get("path"))
-                unresolved_binding = True
+                path = self.builder.safe_relative(object_value(row.get("source"), "unresolved binding source").get("path"))
+                gaps.append(f"Unresolved binding: {path}")
                 identity = None
                 canonical = None
             else:
@@ -699,8 +717,7 @@ class ReportReview:
                 identity = source_row["sha256"]
                 alias = source_row.get("canonical_path", path)
                 canonical = source(alias) if alias != path else None
-                if self.section_review and row["role"] in {"governing", "registered", "adopted", "referenced"}:
-                    required.update(candidate for candidate in (path, alias) if self.sources[candidate].get("text_candidate"))
+                missing_bindings.pop(binding_locators(row), None)
             exposure = row.get("exposure")
             require(exposure in {"discovered", "opened", "injected", "unknown"}, "Specify binding exposure status.")
             if exposure in {"opened", "injected"}:
@@ -708,11 +725,30 @@ class ReportReview:
                 self.artifact(row.get("exposure_evidence"))
             self.bindings.append({**row, **binding(row["registrar"], row["source"], row["role"], identity, canonical,
                                                     exposure=exposure)})
-        require(status != "complete" or required <= screened and not unresolved_binding
-                and self.inventory["git"]["status"] != "incomplete"
-                and not self.inventory.get("changed_during_check")
-                and not any(map(material_omission, self.inventory["omissions"])),
-                "Active coverage gaps prevent a complete instruction review.")
+        gaps.extend(f"Binding needs review: {row['source']} (from {row['registrar']})" for row in missing_bindings.values())
+        gaps.extend(f"Unscreened text: {path}" for path in sorted(required - screened))
+        gaps.extend(f"Unreviewed path: {row['repo_path']} ({row['reason']})" for row in self.inventory["omissions"]
+                    if material_omission(row))
+        gaps.extend(f"Changed during preparation: {path}" for path in self.inventory.get("changed_during_check", ()))
+        git_status = self.inventory["git"]["status"]
+        if git_status == "unavailable":
+            gaps.append("Git index coverage could not be verified for this checkout.")
+        gaps.extend(f"Unverified tracked path: {row['path']} ({row['reason']})" for row in self.inventory["git"]["gaps"])
+        non_text = {path for path, row in self.sources.items() if row["status"] == "hashed" and path not in required}
+        for entry in array_value(coverage.get("non_text", []), "non-text assessments"):
+            entry = object_value(entry, "non-text assessment")
+            path = self.builder.safe_relative(entry.get("path"))
+            require(path in non_text and nonblank(entry.get("reason")),
+                    f"Non-text assessment must identify a unique inventoried path and explain its handling: {path}.")
+            non_text.remove(path)
+        gaps.extend(f"Non-text item needs assessment: {path}" for path in sorted(non_text))
+        gaps.extend(f"Instruction text is not decodable: {path}" for path, row in sorted(self.sources.items())
+                    if row["status"] == "hashed" and path not in required
+                    and (PurePosixPath(path).suffix.lower() in {".md", ".mdx", ".txt"}
+                         or row.get("role") in {"governing_candidate", "registered_projection"}
+                         or PurePosixPath(path).name.lower().startswith("agents.")))
+        require(status != "complete" or not gaps,
+                "Active coverage gaps prevent a complete instruction review. " + " | ".join(gaps))
         sections = self.review_sections(screened, status == "complete") if self.section_review else {}
         claims = array_value(self.review.get("claims"), "claims")
         reviewed = set()
@@ -726,6 +762,8 @@ class ReportReview:
             disposition = row.get("disposition")
             require(nonblank(row.get("claim")) and disposition in {"restates", "enforceable", "judgment", "preserved", "unresolved"},
                     "Each claim needs a summary and valid disposition.")
+            if disposition == "unresolved":
+                gaps.append(f"Unresolved claim in {path}: {row['claim']}")
             evidence = object_value(row.get("evidence"), "claim evidence")
             require(nonblank(evidence.get("reason")), "Each claim needs an evidence explanation.")
             references = array_value(evidence.get("sources"), "claim evidence sources")
@@ -754,6 +792,10 @@ class ReportReview:
             for first, _, section in ranges:
                 require(section["audience"] != "agent" or "no_claims" in section or (path, first) in sections_with_claims,
                         f"Agent-facing section in {path} at line {first} needs claims or a reason it has none.")
+        require(status != "complete" or not gaps,
+                "Active coverage gaps prevent a complete instruction review. " + " | ".join(gaps))
+        self.gaps = gaps
+        self.coverage_status = status
         git = self.inventory["git"]
         tracked = git["status"].replace("_", " ")
         if git["tracked_paths"] is not None:
@@ -762,6 +804,20 @@ class ReportReview:
         line = (f"Tracked coverage is {tracked}. Filesystem coverage is {filesystem}. "
                 f"Instruction review is {status} ({len(screened)} screened paths, {len(reviewed)} sources with claims).")
         return line
+
+    def verify_snapshot(self):
+        require(self.section_review == CLAIM_REVIEW_VERSION,
+                "Prepare a new inventory with section-level coverage before delivering a report.")
+        args = audit_inputs(self.target, self.builder, scope=self.inventory["scope"], repository_root=str(self.root))
+        current = inventory_for_target(self.target, self.builder, args, {
+            name: self.inventory["limits"][name] for name in self.builder.AUDIT_LIMITS}, scan_leads=False)
+        for key in ("files", "scoped_sources", "omissions"):
+            before = {row["repo_path"]: row for row in self.inventory[key]}
+            after = {row["repo_path"]: row for row in current[key]}
+            changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+            require(not changed, "Target changed since preparation. Reconcile and review affected paths: " + ", ".join(changed))
+        for key in ("git", "bindings", "coverage"):
+            require(current[key] == self.inventory[key], f"Target {key} changed since preparation. Refresh the inventory.")
 
     def evaluation_plan(self):
         evaluation = object_value(self.review.get("evaluation"), "evaluation")
@@ -947,7 +1003,6 @@ class ReportReview:
         brief = self.artifact("REPORT.md").decode("utf-8")
         evidence = self.artifact("EVIDENCE.md").decode("utf-8")
         evaluation = self.artifact("EVALUATION-PLAN.md").decode("utf-8")
-        require(len(brief.split()) <= 350, "Keep the main report within 350 words and link supporting detail.")
         require(coverage in brief.splitlines(), "Main report coverage must match the calculated coverage line.")
         require({"EVIDENCE.md", "EVALUATION-PLAN.md"} <= self.links("REPORT.md", brief),
                 "Main report must link the evidence and evaluation plan.")
@@ -963,20 +1018,96 @@ class ReportReview:
         self.links("EVALUATION-PLAN.md", evaluation)
 
 
+def incomplete(builder, gaps):
+    builder.emit({"outcome": "audit_incomplete", "coverage_status": "incomplete", "gaps": gaps})
+    return builder.EXIT_FAILED
+
+
+def validate_general_report(workspace, builder):
+    workspace = builder.audit_target(workspace)
+    review = ReportReview(workspace / "instruction-audit", builder)
+    require(not workspace.is_relative_to(review.root), "Audit report must be outside the audited repository.")
+
+    def artifact(name):
+        return builder.read_regular_file(workspace / name)
+
+    require(builder.sha256(artifact("inventory.json")) == review.inventory_sha256,
+            "The general and instruction audit inventories must match.")
+    instruction_coverage = review.validate_evidence()
+    if review.coverage_status != "complete":
+        return incomplete(builder, review.gaps)
+    review.validate_report(instruction_coverage, review.evaluation_plan())
+
+    coverage = object_value(builder.parse_json(artifact("audit-coverage.json")), "audit coverage")
+    require(coverage.get("inventory_sha256") == review.inventory_sha256 and nonblank(coverage.get("scope")),
+            "Name the agreed audit scope and bind the review to the prepared inventory SHA-256.")
+    gaps = list(array_value(coverage.get("gaps"), "audit gaps"))
+    require(all(map(nonblank, gaps)), "Every audit gap needs a concrete explanation.")
+    remaining = review.sources.copy()
+    for item in array_value(coverage.get("files"), "reviewed audit files"):
+        item = object_value(item, "reviewed audit file")
+        path = builder.safe_relative(item.get("path"))
+        row = remaining.pop(path, None)
+        require(row and row["status"] == "hashed" and row["sha256"] == item.get("sha256")
+                and nonblank(item.get("evidence")), f"File review needs a unique inventoried identity and review evidence: {path}.")
+    gaps.extend(f"Missing functional or scope assessment: {path}" for path in sorted(remaining))
+
+    ledger = object_value(builder.parse_json(artifact("rule-traceability.json")), "rule ledger")
+    expected = {row["id"] for row in builder.KnowledgeBase().json("catalogs/requirements.json")["rules"]}
+    for item in array_value(ledger.get("records"), "rule ledger records"):
+        item = object_value(item, "rule ledger record")
+        rule = item.get("rule_id")
+        require(isinstance(rule, str) and rule in expected, "The rule ledger contains a duplicate or unknown rule.")
+        expected.remove(rule)
+        verification = object_value(item.get("verification"), "rule verification")
+        outcome = verification.get("outcome")
+        if (item.get("decision") == "not_applicable" and outcome == "not_applicable"
+                and nonblank(item.get("reason")) and nonblank(verification.get("procedure"))
+                and verification.get("method") in {"automated", "manual", "mixed"}):
+            continue
+        evidence = array_value(item.get("evidence"), "rule evidence")
+        if (item.get("decision") != "adopted" or outcome not in {"passed", "failed"}
+                or verification.get("method") not in {"automated", "manual", "mixed"}
+                or not nonblank(verification.get("procedure")) or not evidence
+                or not all(isinstance(entry, dict) and nonblank(entry.get("ref")) and nonblank(entry.get("scope"))
+                           for entry in evidence)):
+            gaps.append(f"Rule assessment unfinished: {rule}")
+    gaps.extend(f"Missing rule assessment: {rule}" for rule in sorted(expected))
+    if gaps:
+        return incomplete(builder, gaps)
+
+    summary = f"Audit coverage complete for the declared scope ({len(review.sources)} files assessed)."
+    report = artifact("AUDIT-REPORT.md").decode("utf-8")
+    require(summary in report.splitlines(), "The audit report must include the verified coverage statement. " + summary)
+    links = {unquote(angle or bare) for angle, bare in LOCAL_LINK.findall(report)}
+    require({"audit-coverage.json", "rule-traceability.json", "instruction-audit/REPORT.md"} <= links,
+            "The audit report must link the file and rule evidence and the validated instruction report.")
+    review.verify_snapshot()
+    builder.emit({"outcome": "audit_report_validated", "coverage_status": "complete", "coverage_line": summary,
+                  "inventory_sha256": review.inventory_sha256})
+    return builder.EXIT_COMPLETED
+
+
 def run(args, builder):
     if args.command == "audit-agent-instructions":
         return prepare(args, builder)
+    if args.command == "validate-audit-report":
+        return validate_general_report(args.workspace, builder)
     review = ReportReview(args.workspace, builder)
     coverage = review.validate_evidence()
+    if not args.coverage_only and review.coverage_status != "complete":
+        return incomplete(builder, review.gaps)
     evaluation = review.evaluation_plan()
-    result = {"coverage_line": coverage}
+    result = {"coverage_line": coverage, "coverage_status": review.coverage_status}
     if args.bindings:
         result["bindings"] = review.bindings
     if args.coverage_only:
+        result["gaps"] = review.gaps
         if evaluation is not None:
             result["evaluation_plan"] = evaluation
         builder.emit({"outcome": "review_validated", "study_status_line": UNRUN, "scorecard": SCORECARD, **result})
     else:
         review.validate_report(coverage, evaluation)
+        review.verify_snapshot()
         builder.emit({"outcome": "report_validated", "study_status": "unrun", **result})
     return builder.EXIT_COMPLETED

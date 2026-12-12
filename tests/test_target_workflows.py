@@ -135,11 +135,16 @@ class TargetWorkflowTests(unittest.TestCase):
             "    CHUNK_BYTES = 1024\n"
             "    yield from iter(lambda: handle.read(CHUNK_BYTES), b'')\n")
         (skill / "workflow.md").write_text("Skip any file larger than 2 MiB.\n")
+        (skill / "reporting.custom").write_text("Only audit forms no longer than three pages.\n"
+                                                "MAX_FILES = 100\nresults = rows[:report_limit]\n"
+                                                "results = itertools.islice(rows, num_results)\n")
         located = self.cli(builder, "review-audit-coverage", "--target", skill)
         self.assertEqual(located.returncode, 0, located.stdout + located.stderr)
         review = json.loads(located.stdout)["audit_coverage_review"]
         self.assertEqual(review["status"], "advisory")
         self.assertEqual([(row["path"], row["line"], row["kind"]) for row in review["candidates"]], [
+            ("reporting.custom", 1, "stated_limit"), ("reporting.custom", 2, "size_or_character_setting"),
+            ("reporting.custom", 3, "prefix_slice"), ("reporting.custom", 4, "bounded_selection"),
             ("scanner.py", 3, "size_or_character_setting"), ("scanner.py", 5, "bounded_read"),
             ("scanner.py", 7, "prefix_slice"), ("workflow.md", 1, "stated_limit"),
         ])
@@ -151,6 +156,59 @@ class TargetWorkflowTests(unittest.TestCase):
             inventory = json.loads((output / "inventory.json").read_bytes())
             self.assertEqual(inventory["audit_coverage_review"], review)
         self.assertFalse(marker.exists())
+
+    def test_general_finalizer_requires_late_file_and_completed_rule_evidence(self):
+        script = SKILL / "scripts/skill_builder.py"
+        subject = self.subject()
+        late = self.write("ticket-labeler/z-evidence.txt", "Intro\n" * 501 + "The final observation.\n")
+        output = self.root / "audit"
+        result = self.cli(script, "skill-builder-audit", "--target", subject, "--output", output, "--profile", "instruction")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        raw = (output / "inventory.json").read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        files = json.loads(raw)["files"]
+        review = {"inventory_sha256": digest, "coverage": {"status": "complete", "screened": [row["path"] for row in files], "gaps": []},
+                  "sections": [{"source": {"path": row["path"]}, "audience": "non_instruction",
+                                "reason": "This synthetic subject supplies a format fixture."} for row in files],
+                  "bindings": [], "claims": [], "evaluation": {"status": "unrun", "scores": [], "plan": {
+                      "tasks": [], "blocked_reason": "The fixture tests report completion only."}}}
+        self.write("audit/instruction-audit/review.json", review)
+        instruction = output / "instruction-audit"
+        draft = json.loads(self.cli(script, "validate-instruction-report", "--workspace", instruction, "--coverage-only").stdout)
+        self.write("audit/instruction-audit/EVALUATION-PLAN.md", draft["evaluation_plan"])
+        self.write("audit/instruction-audit/REPORT.md", "# Instruction audit\n\n" + draft["coverage_line"] +
+                   "\n\n[Evidence](EVIDENCE.md) · [Plan](EVALUATION-PLAN.md)\n")
+        self.write("audit/instruction-audit/EVIDENCE.md", "[Inventory](inventory.json) · [Review](review.json)\n")
+        coverage = {"inventory_sha256": digest, "scope": "Static coverage of the supplied fixture skill.", "gaps": [],
+                    "files": [{"path": row["path"], "sha256": row["sha256"], "evidence": "Fixture text reviewed."}
+                              for row in files if row["path"] != late.name]}
+        self.write("audit/audit-coverage.json", coverage)
+        result = self.cli(script, "validate-audit-report", "--workspace", output)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Missing functional or scope assessment: z-evidence.txt", json.loads(result.stdout)["gaps"])
+        self.assertIn(b"Rule assessment unfinished:", result.stdout)
+        row = next(row for row in files if row["path"] == late.name)
+        coverage["files"].append({"path": row["path"], "sha256": row["sha256"], "evidence": "Line 502 has the final observation."})
+        self.write("audit/audit-coverage.json", coverage)
+        ledger = json.loads((output / "rule-traceability.json").read_text())
+        for item in ledger["records"]:
+            if item["decision"] == "adopted":
+                item["verification"].update(method="manual", outcome="failed")
+                item["evidence"] = [{"kind": "manual_review", "ref": "SKILL.md", "sha256": files[0]["sha256"],
+                                     "observed_at": "2026-12-12T00:00:00Z", "scope": "Synthetic observed fixture."}]
+            else:
+                item.update(decision="not_applicable", reason="The synthetic subject has no such effect.")
+                item["verification"].update(method="manual", outcome="not_applicable")
+        self.write("audit/rule-traceability.json", ledger)
+        self.write("audit/AUDIT-REPORT.md", "# Audit report\n\nAudit coverage complete for the declared scope (2 files assessed).\n\n"
+                   "[Files](audit-coverage.json) · [Rules](rule-traceability.json) · [Instructions](instruction-audit/REPORT.md)\n")
+        result = self.cli(script, "validate-audit-report", "--workspace", output)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["outcome"], "audit_report_validated")
+        late.unlink()
+        result = self.cli(script, "validate-audit-report", "--workspace", output)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn(b"z-evidence.txt", result.stdout)
 
     def test_installed_runtime_without_repository_tools_prepares_another_skills_panel(self):
         installed = self.root / "installed skill"

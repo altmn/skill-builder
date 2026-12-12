@@ -8,4 +8,4 @@ compatibility: Skill Builder Codex plugin with Python 3.10+ for local inventory.
 
 From this selected entry in the Skill Builder plugin, read `../skill-builder/commands/audit-agent-instructions.md`. Resolve that procedure and its resources against the sibling Skill Builder runtime in the same plugin. If that runtime is unavailable, report the missing procedure and artifact identity.
 
-Apply the shared procedure to the requested target. Return the concise report and its location.
+Apply the shared procedure to the requested target and use its delivery gate.

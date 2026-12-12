@@ -20,6 +20,8 @@
         "coverage_review_prepared",
         "review_validated",
         "report_validated",
+        "audit_report_validated",
+        "audit_incomplete",
         "selected",
         "listed",
         "read",
@@ -114,6 +116,9 @@
       }
     },
     "coverage_line": {"type": "string", "minLength": 1},
+    "coverage_status": {"enum": ["complete", "partial", "incomplete"]},
+    "gaps": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "inventory_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
     "study_status": {"const": "unrun"},
     "semantic_implementation": {
       "const": "not_run"
@@ -198,11 +203,19 @@
     },
     {
       "if": {"properties": {"outcome": {"const": "review_validated"}}},
-      "then": {"required": ["coverage_line", "study_status_line", "scorecard"]}
+      "then": {"required": ["coverage_line", "coverage_status", "gaps", "study_status_line", "scorecard"]}
     },
     {
       "if": {"properties": {"outcome": {"const": "report_validated"}}},
-      "then": {"required": ["coverage_line", "study_status"]}
+      "then": {"required": ["coverage_line", "coverage_status", "study_status"], "properties": {"coverage_status": {"const": "complete"}}}
+    },
+    {
+      "if": {"properties": {"outcome": {"const": "audit_report_validated"}}},
+      "then": {"required": ["coverage_line", "coverage_status", "inventory_sha256"], "properties": {"coverage_status": {"const": "complete"}}}
+    },
+    {
+      "if": {"properties": {"outcome": {"const": "audit_incomplete"}}},
+      "then": {"required": ["coverage_status", "gaps"], "properties": {"coverage_status": {"const": "incomplete"}, "gaps": {"minItems": 1}}}
     },
     {
       "if": {"properties": {"outcome": {"const": "read"}}},

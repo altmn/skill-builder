@@ -8,6 +8,8 @@ Use the requested repository or skill directory. For a repository, examine candi
 
 Use the instruction workspace returned by general audit or prepare one with the [inventory command](../references/cli.md#instruction-inventory). Review omissions, tracked coverage, and scoped sources separately. Reconcile discovered bindings with their actual authority. Distinguish adopted instructions, background reading, current runner inputs, and frozen evidence. Review divergent copies separately and record the conclusions blocked by unresolved bindings.
 
+Apply the [audit completion contract](../references/requirement-coverage.md#audit-completion) and [delegation rules](../references/governance.md#g-delegation).
+
 Screen the inventory and add governing or referenced files the inventory missed. State the snapshot, paths and bytes, screening and claim coverage, and material exclusions. Measure exposure and impact through evaluation.
 
 Use the [audit coverage review](../references/cli.md#audit-coverage-review) to investigate instructions or helpers that can skip evidence or shorten what the reviewer receives.
@@ -32,4 +34,4 @@ Choose representative repository tasks with independently scored outcomes. Use t
 
 ## Deliver the report
 
-Validate the [structured review](../references/cli.md#instruction-report-validation) and save the generated plan. Keep the main report to scope, decision-changing findings, and next steps. Put file and claim detail, binding evidence, and any needed exact policy text in `EVIDENCE.md`. Validate the finished report and disclose unresolved checks.
+Validate the [structured review](../references/cli.md#instruction-report-validation) and save the generated plan. Put file and claim detail, binding evidence, and any needed exact policy text in `EVIDENCE.md`. Deliver a report after final validation. For incomplete work, use an **Audit incomplete** status and name the evidence and conclusions still blocked.

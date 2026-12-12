@@ -71,7 +71,7 @@ def read_json(path):
 
 def identity(root):
     root = checked_path(root, directory=True)
-    inventory = builder.inspect_tree(root, 4096)
+    inventory = builder.inspect_tree(root)
     require(inventory["coverage"] == "complete_within_declared_exclusions",
             "Snapshot identity is incomplete; inspect file or entry limits and refused files.")
     entries = []
@@ -84,7 +84,7 @@ def identity(root):
     canonical = (json.dumps(entries, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
     return {"payload_sha256": builder.sha256(canonical),
             "skill_sha256": entry["sha256"], "files": entries,
-            "excluded_directories": sorted(builder.EXCLUDED_DIRS)}
+            "excluded_directories": sorted(row["path"] for row in inventory["omissions"])}
 
 
 def validate_corpus(corpus):

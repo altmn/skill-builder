@@ -409,7 +409,8 @@ class BuilderContracts(unittest.TestCase):
         target = self.candidate(body="Read [required resource](missing.md).\n")
         result = self.cli("skill-builder-audit", "--target", target, "--output", self.root / "audit", "--profile", "instruction")
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(self.decoded(result)["audit_verdict"], "failed")
+        self.assertEqual(self.decoded(result)["audit_verdict"], "inconclusive")
+        self.assertEqual(self.decoded(result)["static_checks"], "failed")
 
     def test_format_audit_checks_past_frozen_byte_and_direct_link_caps(self):
         target = self.candidate()
@@ -541,15 +542,20 @@ class BuilderContracts(unittest.TestCase):
         self.assertLessEqual(actual_returned, 6)
         self.assertEqual(inventory["coverage"], "incomplete")
 
-    def test_deep_directory_tree_has_explicit_coverage_limit(self):
+    def test_default_inventory_reaches_deep_files_and_dependency_paths(self):
         target = self.candidate()
         current = target
         for _ in range(131):
             current = current / "d"
             current.mkdir()
-        inventory = builder.inspect_tree(target, 100, 4096, 8192)
-        self.assertEqual(inventory["coverage"], "incomplete")
-        self.assertTrue(any(x["reason"] == "maximum_directory_depth_128" for x in inventory["omissions"]))
+        late = current / "node_modules" / "evidence.txt"
+        late.parent.mkdir()
+        late.write_text("Evidence beyond the old directory depth limit.")
+        inventory = builder.inspect_tree(target)
+        self.assertEqual(inventory["coverage"], "complete_within_declared_exclusions")
+        self.assertTrue(any(row["path"] == late.relative_to(target).as_posix() for row in inventory["files"]))
+        self.assertIsNone(inventory["limits"]["max_files"])
+        self.assertIsNone(inventory["limits"]["max_entries"])
 
     def test_evidence_validation_rejects_incomplete_and_false_pass_without_echoing_values(self):
         record = self.root / "bad-record.json"

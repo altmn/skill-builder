@@ -4,13 +4,13 @@ Read `handbook/12-audit-an-existing-project.md`, `templates/AUDIT-PROJECT-INSTRU
 
 ## audit-01-scope
 
-Confirm the target, artifact identity, host, and allowed evidence collection. Keep the audit read-only. Use [the coverage contract](../references/requirement-coverage.md).
+Confirm the target, artifact identity, host, allowed evidence collection, and exclusions with their reasons. Keep the audit read-only. Use the [audit completion contract](../references/requirement-coverage.md#audit-completion) and [delegation rules](../references/governance.md#g-delegation).
 
 ## audit-02-inventory
 
-Use [audit preparation](../references/cli.md#audit-helper) outside the inspected checkout. Declare material exclusions and distinguish filesystem, tracked-file, and semantic coverage.
+Use [audit preparation](../references/cli.md#audit-helper) outside the inspected checkout. Reconcile filesystem, tracked-file and semantic coverage against the agreed scope. Recover omitted evidence by continuing through the missing ranges or refreshing the inventory without the limiting override.
 
-Trace coverage candidates through the target's review and reporting paths using the [audit coverage review](../references/cli.md#audit-coverage-review).
+For targets that audit, trace coverage candidates through collection, review, and final reporting using the [audit coverage review](../references/cli.md#audit-coverage-review). Apply the [completion cases](../references/requirement-coverage.md#audit-completion) in authorized checks.
 
 ## audit-03-instructions
 
@@ -32,11 +32,11 @@ Check that each claimed benefit or host capability has matching evidence. A form
 
 ## audit-07-report
 
-Report concrete findings with severity, reproducible source locations, observed evidence, the proposed correction and its verification. Complete the rule ledger and name the scope and limits of the verdict.
+Record concrete findings with severity, reproducible source locations, observed evidence, the proposed correction and its verification. Validate the [general audit report](../references/cli.md#general-audit-report-validation) before delivery.
 
 ## audit-08-repair
 
-Keep proposed repairs separate. When authorized to edit, preserve original evidence, make scoped changes, and validate the new identity.
+When authorized to edit, preserve original evidence, make scoped changes, and validate the new identity. For an audit skill, recheck the [completion cases](../references/requirement-coverage.md#audit-completion) on the repaired artifact before claiming the repair works.
 
 ## audit-09-recovery
 
@@ -44,4 +44,4 @@ Record partial reading, missing controls, and unresolved effects. Verify state b
 
 ## audit-10-output
 
-Provide a bounded audit report, applicability ledger, findings, scope and effects, and the checks still required.
+Deliver the validated report and supporting evidence for a completed audit. When required evidence remains inaccessible or unreviewed, deliver an **Audit incomplete** status with the exact gaps, observations to date, and the conclusions those gaps block.

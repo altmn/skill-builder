@@ -36,8 +36,8 @@ Create an AI skill for a recurring task, or improve an existing one.
 | I want to… | Choose | What I receive |
 | --- | --- | --- |
 | Turn a recurring task into a reusable skill | Create | A candidate skill, examples, evaluation plan, and remaining decisions |
-| Find worthwhile improvements in an existing skill | Audit | Evidence-linked findings, coverage limits, and a prioritized plan |
-| Find instructions a repository or skill could refactor | Audit Agent Instructions | A short report, linked claim evidence, and a plan for a blinded evaluation |
+| Find worthwhile improvements in an existing skill | Audit | A completed report with evidence-linked findings, or an incomplete status naming the missing evidence |
+| Find instructions a repository or skill could refactor | Audit Agent Instructions | A validated instruction report and evaluation plan once all required sources are covered |
 | Understand a design choice | Explain | An answer grounded in the preserved knowledge base and applicable sources |
 
 ### Prompt examples
@@ -118,11 +118,11 @@ Use the [installation guide](docs/getting-started.md). Choose the package by pur
 
 | Package | Use it for |
 | --- | --- |
-| [Standalone skill ZIP](https://github.com/altmn/skill-builder/releases/download/v1.1.4/skill-builder-1.1.4.zip) | A host that loads a skill folder; copy only the complete runtime folder |
-| [OpenAI plugin ZIP](https://github.com/altmn/skill-builder/releases/download/v1.1.4/skill-builder-1.1.4-plugin.zip) | A compatible desktop plugin import; local execution is required |
-| [Source ZIP](https://github.com/altmn/skill-builder/releases/download/v1.1.4/skill-builder-1.1.4-source.zip) | Inspecting, developing, and testing this repository; not a plugin import |
+| [Standalone skill ZIP](https://github.com/altmn/skill-builder/releases/download/v1.1.5/skill-builder-1.1.5.zip) | A host that loads a skill folder; copy only the complete runtime folder |
+| [OpenAI plugin ZIP](https://github.com/altmn/skill-builder/releases/download/v1.1.5/skill-builder-1.1.5-plugin.zip) | A compatible desktop plugin import; local execution is required |
+| [Source ZIP](https://github.com/altmn/skill-builder/releases/download/v1.1.5/skill-builder-1.1.5-source.zip) | Inspecting, developing, and testing this repository; not a plugin import |
 
-These are the **1.1.4** release assets. Use the release checksums to verify them. GitHub also produces its own source archive for the tag. This project does not claim an approved OpenAI directory listing or a universal browser ZIP importer. [Release notes](docs/releases/1.1.4.md) · [Checksums and receipts](https://github.com/altmn/skill-builder/releases/tag/v1.1.4)
+These are the **1.1.5** release assets. Use the release checksums to verify them. GitHub also produces its own source archive for the tag. This project does not claim an approved OpenAI directory listing or a universal browser ZIP importer. [Release notes](docs/releases/1.1.5.md) · [Checksums and receipts](https://github.com/altmn/skill-builder/releases/tag/v1.1.5)
 
 ---
 
